@@ -180,6 +180,16 @@ int main(int argc, char **argv) try {
     const auto single_result = api.call(single).at("result");
     assert(single_result.at("status") == "ready" && single_result.at("complete") == true &&
            single_result.at("atomic_ui_state") == false);
+    // One primary screen without scope or selector keeps the observer's own source, which is
+    // Accessibility; scope all_attached selects the attached-window read of the pair.
+    assert(!last_ui.contains("scope") && !last_ui.contains("parallel_surfaces"));
+    {
+        auto attached_single = single;
+        attached_single["scope"] = "all_attached";
+        assert(api.call(attached_single).at("ok") == true &&
+               last_ui.at("scope") == Json({{"windows", "all_attached"}}) &&
+               !last_ui.contains("parallel_surfaces"));
+    }
     {
         const Json connection = {
                 {"observer_id", id}, {"boot_id", boot}, {"observer_pid", 777}, {"api_level", 28}};

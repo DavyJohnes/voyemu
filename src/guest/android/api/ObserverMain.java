@@ -373,6 +373,8 @@ public final class ObserverMain {
                         .put("selected", node.isSelected())
                         .put("scrollable", node.isScrollable())
                         .put("focused", node.isFocused())
+                        .put("long_clickable", node.isLongClickable())
+                        .put("focusable", node.isFocusable())
                         .put("actionable", false)
                         .put(
                                 "actionable_candidate",
