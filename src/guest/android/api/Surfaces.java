@@ -20,6 +20,11 @@ final class Surfaces {
         return -1;
     }
 
+    /** The screen role of a slot, which labels its surface and every node read from it. */
+    static String screen(int slot) {
+        return SCREENS[slot];
+    }
+
     static String surface(int slot) {
         return "media_" + SCREENS[slot];
     }

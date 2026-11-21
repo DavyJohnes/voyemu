@@ -56,6 +56,14 @@ int main(int argc, char **argv) try {
                       {"display_id", 1},
                       {"status", "unsupported"},
                       {"reason", "api28_secondary_tree_not_verified"}};
+    Json rear_node = node;
+    rear_node["screen"] = "rear";
+    Json rear = {{"surface", "media_rear"},
+                 {"display_id", 5},
+                 {"status", "ok"},
+                 {"complete", true},
+                 {"windows", Json::array({{{"id", 9}, {"package", "example"}}})},
+                 {"nodes", Json::array({rear_node})}};
     api::Transports transports;
     auto guest = std::make_shared<api::ScriptedGuestAndroid>();
     transports.android = guest;
@@ -113,7 +121,7 @@ int main(int argc, char **argv) try {
         Json surfaces = Json::array();
 
         for (const auto &name : operation.at("surfaces")) {
-            auto slot = name == "media_primary" ? primary : secondary;
+            auto slot = name == "media_primary" ? primary : name == "media_rear" ? rear : secondary;
 
             if (parallel) {
                 slot.update({{"scope", "all_attached"},
@@ -255,6 +263,25 @@ int main(int argc, char **argv) try {
 
     single["screens"] = {"secondary"};
     assert(media_error(api.call(single), 1).at("code") == "TEST_UNSUPPORTED");
+    {
+        // The rear screen tree comes in screens, with every node labelled by the rear screen.
+        auto rear_read = request;
+        rear_read["screens"] = {"rear"};
+        const auto observed = api.call(rear_read).at("result");
+        const auto &rear_slot = observed.at("screens").at(0);
+        assert(observed.at("status") == "ready" && observed.at("multimedia")[0].is_null() &&
+               observed.at("multimedia")[1].is_null() &&
+               last_ui.at("surfaces") == Json({"media_rear"}));
+        assert(rear_slot.at("screen") == "rear" && rear_slot.at("status") == "ok" &&
+               rear_slot.at("display_id") == 5 && rear_slot.at("nodes").size() == 1 &&
+               rear_slot.at("nodes")[0].at("screen") == "rear");
+        rear["nodes"][0]["screen"] = "secondary";
+        const auto mislabelled = api.call(rear_read).at("result").at("screens").at(0);
+        assert(mislabelled.at("status") == "unavailable" &&
+               mislabelled.at("error").at("code") == "TREE_PROTOCOL" &&
+               mislabelled.at("nodes").empty());
+        rear["nodes"][0]["screen"] = "rear";
+    }
 
     for (const auto &invalid : {Json{{"screens", {"primary", "primary"}}},
                                 Json{{"screens", "primary"}}, Json{{"screens", {"media_primary"}}},

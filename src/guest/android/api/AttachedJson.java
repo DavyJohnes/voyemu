@@ -65,7 +65,7 @@ final class AttachedJson {
                         "parent",
                         node.parent == null ? JSONObject.NULL : window.hash + ":" + node.parent)
                 .put("window_id", window.hash)
-                .put("screen", slot == 0 ? "primary" : "secondary")
+                .put("screen", Surfaces.screen(slot))
                 .put("class", klass)
                 .put("resource_id", resourceId == null ? JSONObject.NULL : resourceId)
                 .put("resource_name", resource == null ? JSONObject.NULL : resource)

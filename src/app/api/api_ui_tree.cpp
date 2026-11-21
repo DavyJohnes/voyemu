@@ -751,6 +751,10 @@ Json Api::tree(const Json &request, Clock::time_point deadline, bool parallel) {
                    height = number(surface, "height", 720, 1, 2160);
 
         for (auto &node : surface.at("nodes")) {
+            if (node.contains("screen") && node.at("screen") != observed_screens[slot]) {
+                throw VoyemuError("TREE_PROTOCOL", "node labelled with another screen");
+            }
+
             const bool selected = !selector.is_null() &&
                                   (!context_selection || node.value("matched", false));
 

@@ -21,6 +21,18 @@ public final class SurfacesTest {
             throw new AssertionError("the rear surface is the rear provider display");
         }
 
+        for (int slot = 0; slot < Surfaces.SCREENS.length; ++slot) {
+            if (!Surfaces.surface(slot).equals("media_" + Surfaces.screen(slot))) {
+                throw new AssertionError("a surface and its nodes name the same screen");
+            }
+        }
+
+        if (!Surfaces.screen(0).equals("primary")
+                || !Surfaces.screen(1).equals("secondary")
+                || !Surfaces.screen(2).equals("rear")) {
+            throw new AssertionError("rear nodes are labelled with the rear screen");
+        }
+
         System.out.println("surface slots and the rear display identity tests passed");
     }
 }
