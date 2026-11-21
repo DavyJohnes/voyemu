@@ -5,14 +5,6 @@ def rect_ok($width; $height):
 def one:
     if length == 1 then .[0] else empty end;
 
-def window_read($surface):
-    if has("read_complete") then .read_complete == true
-    else ($surface.coverage_basis == "accessibility_application_root"
-        or $surface.coverage_basis == "verified_owned_vehicle_drawer")
-        and $surface.scope == "api28_default_display"
-        and $surface.unavailable_windows == []
-    end;
-
 def ancestor($index; $resource):
     .window_id as $window
     | first(limit(32; recurse(.parent as $parent | $index[$parent | tostring] // empty))
@@ -25,8 +17,8 @@ def ancestor($index; $resource):
 | select(all(.boot_id, .source_instance, .revision; type == "string" and length > 0))
 | . as $surface
 | INDEX($surface.nodes[]; .id | tostring) as $nodes
-| ($surface.windows | map(select(.package == $owner and (.type | tostring) == "3"
-    and window_read($surface)))) as $overlays
+| ($surface.windows | map(select(.package == $owner and .type >= 2000
+    and .read_complete == true))) as $overlays
 | [$surface.nodes[] | select(.package == $owner and .visible
     and .resource_id == ($owner + ":id/tv_title")
     and (.text == "Electric" or .text == "Hybrid" or .text == "Save"
@@ -39,7 +31,7 @@ def ancestor($index; $resource):
     | ($card | ancestor($nodes; $owner + ":id/screen_up_vehicle_hiboard_new")
         | select(.package == $owner and .visible)) as $drawer
     | $overlays[] | select(.id == $title.window_id and .bounds.x == 0
-        and .bounds.width > $surface.width / 2 and .active and .input_focused)
+        and .bounds.width > $surface.width / 2 and .current_focus == true)
     | {title: $title, card: $card, drawer: $drawer, window: .}] as $cards
 | if $stage == "open" then
     ($cards | one) as $card

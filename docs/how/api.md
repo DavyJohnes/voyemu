@@ -168,7 +168,7 @@ The original owner can read a restart receipt after a later session starts, whil
 
 Pointer coordinates are pixels of the original screen; the window zoom does not affect them. Intermediate gesture moves are given explicitly: there is no interpolation. `input.drag` reads fresh geometry and builds a bounded gesture with intervals of at most 32 ms.
 
-A selector-based tap requires `selector: {resource_id, package?}` and `expected: {boot_id, source_instance, revision, window, target}` from a previous observation; only `input.tap` supports a selector. Before the first input, a fresh read checks the target identity, its geometry and known overlapping windows. The check is not atomic with tap delivery and does not prove that the window accepts touch (`touchability: unknown`). An optional `expected` on `input.drag` also checks the target identity. For a series of taps admission is checked once before the first tap; uncertain or partial delivery must not be retried. `TEST_INPUT_CLEANUP_UNKNOWN` means that the release was not confirmed.
+A selector-based tap requires `selector: {resource_id, package?}` and `expected: {boot_id, source_instance, revision, window, target}` from a previous observation; only `input.tap` supports a selector. Before the first input, a fresh read of the same attached-window tree as `session.ui` checks the target identity, its geometry and known overlapping windows, so `expected` takes the node and window IDs of a `session.ui` result. A window covering the point is known to lie below the target when its `layer` is lower or, for windows without `layer`, when its verified `wm_order` on the same display is higher: WindowManager lists windows from the top. The check is not atomic with tap delivery and does not prove that the window accepts touch (`touchability: unknown`). An optional `expected` on `input.drag` also checks the target identity. For a series of taps admission is checked once before the first tap; uncertain or partial delivery must not be retried. `TEST_INPUT_CLEANUP_UNKNOWN` means that the release was not confirmed.
 
 `input.gesture` with `expected` needs no `intent`: a visible, enabled node with positive clipped geometry can receive gestures without `clickable`. The boot, source, window, target and known-overlap checks still apply. `target_basis: visible_enabled_geometry` does not prove touch acceptance or a visible result. An optional `intent: scroll` or `intent: drag` keeps the strict `scrollable` or `clickable` requirements. The requirements of `input.tap` and `input.drag` do not change.
 
@@ -206,7 +206,7 @@ The supervisor starts the `timeout_ms` observation budget when it receives the r
 
 `session.ui` reads the cluster and both multimedia screens concurrently within one `timeout_ms`. The `voyemu.session.ui.v1` result always contains `cluster`, `multimedia[0]` for the primary screen and `multimedia[1]` for the secondary screen; unselected slots are `null`. Each selected slot has `screen`, `status`, `complete`, `nodes` and `windows`; explicitly requested `rear` and `hud` slots come in the `screens` array of the result, and every node carries the role of its screen in `screen`. An unavailable or unsupported source returns empty arrays. A source read error appears in `error_code`, and with explicitly selected screens also in `error`. The aggregate status `ready` means that the response is complete for all selected screens, `partial` that there is at least one observation and `unavailable` that there is none. Reads of different screens are not atomic.
 
-When both multimedia screens are selected, Voyemu reads them concurrently through the attached-window observer. Requests with a selector or the `interactive` scope use a separate observation mode. With `scope` and `selector` a request selects multimedia screens only, and only explicitly. `scope` takes `all_attached` and `interactive`; `interactive` needs Android API30 and observer support. `selector: {resource_id: "package:id/name", package: "package"}` returns up to 64 matches per screen; `resource_id` is required and `package` only narrows the selection. `all_attached` can include windows whose geometry is not mapped to the screen. An empty selection can be a complete observation.
+Every Android read, of one screen or several, uses the attached-window observer; when both multimedia screens are selected without a selector, Voyemu reads them concurrently. With `scope` and `selector` a request selects multimedia screens only, and only explicitly. `scope` takes only `all_attached`, which is also the default. `selector: {resource_id: "package:id/name", package: "package"}` marks up to 64 matches per screen with `matched: true` and keeps the rest of the tree as their context; `resource_id` is required and `package` only narrows the selection. `all_attached` can include windows whose geometry is not mapped to the screen. An empty selection can be a complete observation.
 
 | Screen | UI tree source | Profiles |
 | --- | --- | --- |
@@ -234,11 +234,9 @@ The reasons for unavailable text are `property_type_unavailable` when the image 
 
 ### Android
 
-The supervisor reads the Android UI observer through embedded ADB and carries its response over private session IPC. A guest observer response is limited to 6 MiB. Android observations include boot, display and observer identity. Node IDs are valid only within an observation. Accessibility and ViewServer have different limitations, so a client checks completeness, geometry reliability, sensitive-data redaction and the source. Redaction rules depend on the source; a client checks `text_redacted` and the node metadata. The `actionable` flag proves neither the absence of occlusion nor the end of an animation. Nested backend metadata partly keeps its earlier form.
+The supervisor reads the Android UI observer through embedded ADB and carries its response over private session IPC. A guest observer response is limited to 6 MiB. Android observations include boot, display and observer identity. Node IDs are valid only within an observation. A client checks completeness, geometry reliability, sensitive-data redaction and the source; for redaction it checks `text_redacted` and the node metadata. The `actionable` flag proves neither the absence of occlusion nor the end of an animation. Nested backend metadata partly keeps its earlier form.
 
-For the attached ViewServer source, `enumeration_complete` means that every listed window was read, and `metadata_complete` that the node privacy and text metadata are known. Even without read failures a tree with windows and nodes can report `complete: false` because metadata is unknown; this is not a tree read timeout. A client checks `window_read_failures`, `unavailable_windows`, `selection_coverage` and `text_redacted`. Unknown metadata confirms neither that text is available nor that input is unobstructed.
-
-A primary-screen Accessibility observation needs at least one `TYPE_APPLICATION` window with a non-null root. An inventory of system windows only is rejected with `application_window_unverified`. Within the original deadline one reconnect is allowed, keeping the boot identity checks and the snapshot gate; when the application root is still absent, the observation is rejected. This check does not fully reconcile WindowManager with Accessibility and does not guarantee that it detects every omitted window.
+For the attached ViewServer source, `enumeration_complete` means that every listed window was read, and `metadata_complete` that the node privacy and text metadata are known. Even without read failures a tree with windows and nodes can report `complete: false` because metadata is unknown; this is not a tree read timeout. A client checks `window_read_failures`, `unavailable_windows`, `selection_coverage` and `text_redacted`. Unknown metadata confirms neither that text is available nor that input is unobstructed. The OEM wallpaper window has no views: it is read with `view_hierarchy: "none"`, `node_count: 0` and `read_complete: true`.
 
 ### Attached nodes
 
@@ -248,6 +246,7 @@ The view bridge in the guest framework reads the attached ViewServer nodes on th
 | --- | --- |
 | `enabled`, `clickable`, `long_clickable`, `focusable`, `focused`, `selected` | The `View` states; `checked` only on a `CompoundButton` |
 | `pressed`, `activated`, `hovered` | `View.isPressed()`, `View.isActivated()` and `View.isHovered()` |
+| `checkable`, `scrollable` | Whether the view implements `Checkable`, and whether `View.canScrollHorizontally()` or `View.canScrollVertically()` allows scrolling in some direction |
 | `view_visibility`, `visible` | The own `View.getVisibility()`: `VISIBLE`, `INVISIBLE` or `GONE`; `visible` ignores ancestors |
 | `shown` | The effective visibility `View.isShown()`, including ancestors |
 | `alpha`, `elevation`, `translation_z` | `View.getAlpha()`, `View.getElevation()` and `View.getTranslationZ()`; the last two in pixels |
@@ -259,6 +258,7 @@ The view bridge in the guest framework reads the attached ViewServer nodes on th
 | `progress` | On a `ProgressBar`: `status` and, with `available`, `indeterminate`, `progress`, `min` and `max` |
 | `image` | On an `ImageView`: `scale_type`, the nine `matrix` values in `android.graphics.Matrix` order and the drawable fields below |
 | `background`, `foreground` | The drawable fields of `View.getBackground()` and `View.getForeground()` |
+| `privacy`, `editor_status`, `selection_status` | The privacy verdicts and the [editor fields](#editor-fields) |
 
 | Drawable field | Content |
 | --- | --- |
@@ -275,13 +275,13 @@ The view bridge in the guest framework reads the attached ViewServer nodes on th
 
 The identity fields describe the current drawable of a container; a field that does not apply to its class is absent. A level is never substituted: without a read it is absent and the status is `unavailable`. A client compares levels and bitmap hashes within the same window and node, not across a rebuilt window by `resource_id`.
 
-These fields come with a request for both multimedia screens without a selector, for `secondary` or `rear` alone, and for explicit screens with `scope: "all_attached"`, for example `{"schema":1,"request_id":"ui-1","op":"session.ui","profile":"PROFILE","session":{"id":"SESSION"},"screen":"primary","scope":"all_attached"}`. One `primary` screen without `scope`, as well as a primary-screen request with a selector and without `scope`, is read through Accessibility: its nodes carry `description`, the effective `visible` of `isVisibleToUser()`, `long_clickable`, `focusable`, `checkable`, `scrollable` and the [editor fields](#editor-fields), but none of the bridge fields.
+These fields come with every Android read, for example `{"schema":1,"request_id":"ui-1","op":"session.ui","profile":"PROFILE","session":{"id":"SESSION"},"screen":"primary"}`.
 
 ### Editor fields
 
-For a non-password editable node on the primary screen, Accessibility returns `hint` (a string), `showing_hint` (a boolean), and `selection_start` and `selection_end` (integer offsets in UTF-16 code units, `selection_unit: "utf16"`). A value of `-1` means an unknown boundary. The node reports `editor_status: "available"`; `selection_status` is `"available"` when both boundaries are nonnegative and `"unknown"` otherwise. These are Accessibility values; the caret position is not inferred from focus or text.
+`privacy` holds the bridge verdicts `sensitive`, `editable` and `password` and the `input_type` of a `TextView`. For an editable node whose text is not sensitive the bridge returns the text, `hint` (a string), `showing_hint` (a boolean), and `selection_start` and `selection_end` (integer offsets in UTF-16 code units, `selection_unit: "utf16"`), read with the same `TextView` getters as Accessibility. A value of `-1` means an unknown boundary. The node reports `editor_status: "available"`; `selection_status` is `"available"` when both boundaries are nonnegative and `"unknown"` otherwise. The caret position is not inferred from focus or text.
 
-A password node has no `hint`, `showing_hint`, `selection_start` or `selection_end`, and its `editor_status` and `selection_status` are `"redacted"`. A non-password non-editable primary node and attached ViewServer nodes lack those four fields as well, and both statuses are `"unsupported"`. When the editor metadata of the primary screen is unavailable, `selection_unit` is `null`; ViewServer does not return this field.
+The text of a password node or of an editor with an unknown text transformation is redacted; such a node has no `hint`, `showing_hint`, `selection_start` or `selection_end`, and its `editor_status` and `selection_status` are `"redacted"`. A non-editable node lacks those four fields as well, and both statuses are `"unsupported"`. Without the bridge both statuses are `"unknown"`. `selection_unit` is `null` whenever the selection is not available.
 
 ### CAN
 
