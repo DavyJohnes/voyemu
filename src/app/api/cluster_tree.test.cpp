@@ -1,6 +1,7 @@
 #include "api.hpp"
 #include "guest_android_fake.hpp"
 #include "os/platform.hpp"
+#include "profile_catalog.hpp"
 #include "profile_runtime.hpp"
 #include "qnx_cluster_ui_wire.hpp"
 #include "qnx_runtime_layout.hpp"
@@ -880,9 +881,10 @@ int main(int argc, char **argv) try {
                         {"directory", directory.string()},
                         {"endpoint", "owned-cluster-tree-fixture"}});
     Session session(directory, id);
-    const auto powered_off = session.handle({{"op", "test_cluster_ui"}, {"session_id", id}});
-    assert(powered_off.at("ok") == true && powered_off.at("session_id") == id &&
-           powered_off.at("status") == "off");
+    // A machine without a cluster has no cluster tree, whatever the deadline.
+    const auto no_cluster = session.handle({{"op", "test_cluster_ui"}, {"session_id", id}});
+    assert(no_cluster.at("ok") == false &&
+           no_cluster.at("error").get<std::string>().starts_with("TEST_UNSUPPORTED:"));
     auto nodes = decode_qnx_kanzi_ui(fixture_sample());
     std::uint64_t sequence = 2, owner = 51, generation = 1, heartbeat = 45;
     unsigned controls = 0;
@@ -963,7 +965,10 @@ int main(int argc, char **argv) try {
         }
 
         if (scenario == "off") {
-            return session.handle(operation);
+            return Json{{"ok", true},
+                        {"session_id", id},
+                        {"status", "off"},
+                        {"generation", generation}};
         }
 
         return Json{{"ok", true},
@@ -1351,6 +1356,30 @@ int main(int argc, char **argv) try {
                    response.at("result").at("cluster").at("source") == "qnx.kanzi" &&
                    controls == 2);
         }
+    }
+
+    // A bundled profile without the Kanzi Gauge observer, such as a multimedia-only one, answers
+    // an explicit unsupported cluster without a QNX read.
+    for (const auto &bundled : embedded_profile_names()) {
+        if (!embedded_profile_gauge_observer(bundled).empty()) {
+            continue;
+        }
+
+        const auto bundled_directory = root / ".local/machines" / bundled / "sessions" / id;
+        ensure_private_directory(bundled_directory);
+        write_private_json(root / ".local/machines" / bundled / "active" / (bundled + ".json"),
+                           {{"schema", 1},
+                            {"session_id", id},
+                            {"directory", bundled_directory.string()},
+                            {"endpoint", "owned-bundled-tree-fixture"}});
+        auto bundled_read = request;
+        bundled_read["profile"] = bundled;
+        controls = 0;
+        const auto response = api.call(bundled_read);
+        const auto &cluster = response.at("result").at("cluster");
+        assert(cluster.at("status") == "unsupported" &&
+               cluster.at("error_code") == "TEST_UNSUPPORTED" && cluster.at("nodes").empty() &&
+               controls == 0);
     }
 
     session.stop();

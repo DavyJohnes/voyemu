@@ -42,6 +42,9 @@ std::vector<std::string> embedded_profile_names(ProfilePlatform platform, Profil
 // Whether the bundled profile declares this platform and board; an id outside the catalog, such as
 // a local copy, declares none.
 bool embedded_profile_declares(std::string_view id, ProfilePlatform platform, ProfileBoard board);
+// The Gauge observer that the profile-qnx.json of the bundled profile declares, such as "kanzi";
+// empty when it declares none or the id is outside the catalog.
+std::string embedded_profile_gauge_observer(std::string_view id);
 // Whether a profile definition or a machine launch record declares this platform and board; a
 // record without a platform declares none.
 bool record_declares(const Json &record, ProfilePlatform platform, ProfileBoard board);

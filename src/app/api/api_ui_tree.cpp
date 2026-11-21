@@ -13,18 +13,20 @@ Json Api::cluster_tree(const Json &request, Clock::time_point deadline) {
     }
 
     const auto name = profile(request);
-    // The Gauges of the Free/Dreamer platform on the 8155 board carry the Kanzi observer; Passion
-    // has no Kanzi Gauge.
+    const auto bundled = embedded_profile_names();
+    // Only a profile whose profile-qnx.json declares the Kanzi Gauge observer has a cluster tree; a
+    // multimedia-only profile and the Passion Gauge have none.
     const auto kanzi = [](std::string_view candidate) {
-        return embedded_profile_declares(candidate, ProfilePlatform::qinggan09,
-                                         ProfileBoard::sa8155) ||
-               embedded_profile_declares(candidate, ProfilePlatform::qinggan11,
-                                         ProfileBoard::sa8155);
+        return embedded_profile_gauge_observer(candidate) == "kanzi";
     };
+
+    if (std::find(bundled.begin(), bundled.end(), name) != bundled.end() && !kanzi(name)) {
+        throw VoyemuError("TEST_UNSUPPORTED", "the profile declares no Kanzi Gauge observer");
+    }
 
     if (!kanzi(name)) {
         // A local profile copy reaches the Kanzi scene through its retained machine whose
-        // profile names a qinggan09 or qinggan11 reference profile on the 8155 board.
+        // profile names a reference profile with the Kanzi Gauge observer.
         const auto record = session_record(request, false);
         const auto selection_file =
                 std::filesystem::path(record.at("directory").get<std::string>()) /
@@ -65,9 +67,7 @@ Json Api::cluster_tree(const Json &request, Clock::time_point deadline) {
         const auto definition = Json::parse(definition_bytes);
         const auto reference = runtime_profile_reference(definition, name);
 
-        if (definition.value("id", std::string{}) != name ||
-            !(record_declares(definition, ProfilePlatform::qinggan09, ProfileBoard::sa8155) ||
-              record_declares(definition, ProfilePlatform::qinggan11, ProfileBoard::sa8155)) ||
+        if (definition.value("id", std::string{}) != name || !kanzi(reference) ||
             !manifest.contains("qnx")) {
             throw VoyemuError("TEST_UNSUPPORTED",
                               "selected machine has no compatible Kanzi scene provider");

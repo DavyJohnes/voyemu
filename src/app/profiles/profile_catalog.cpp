@@ -310,6 +310,16 @@ bool embedded_profile_declares(std::string_view id, ProfilePlatform platform, Pr
     return false;
 }
 
+std::string embedded_profile_gauge_observer(std::string_view id) {
+    for (const auto &record : embedded_profile_catalog()) {
+        if (record.at("id") == id) {
+            return record.value("gauge_observer", std::string{});
+        }
+    }
+
+    return {};
+}
+
 bool record_declares(const Json &record, ProfilePlatform platform, ProfileBoard board) {
     return record.is_object() && record.contains("platform") &&
            profile_platform(record) == platform && profile_board(record) == board;

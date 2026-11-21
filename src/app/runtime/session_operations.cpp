@@ -47,6 +47,8 @@ Json Session::cluster_ui_sample(bool diagnostics, std::chrono::steady_clock::tim
         if (!qnx_.alive()) {
             return unavailable("cluster_process_exited");
         }
+    } else if (cluster_spec_.empty()) {
+        throw VoyemuError("TEST_UNSUPPORTED", "the machine has no cluster");
     } else if (stopped_ || test_services_closed_ || !cluster_requested_ || !qnx_.alive()) {
         return reply;
     }

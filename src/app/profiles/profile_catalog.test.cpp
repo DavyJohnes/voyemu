@@ -761,6 +761,16 @@ int main(int argc, char **argv) {
             }
 
             check(embedded_profile(id) == item, "lookup returns complete definition");
+            const auto qnx_file = std::filesystem::path(argv[1]) / id / "profile-qnx.json";
+            Json qnx = Json::object();
+
+            if (std::filesystem::exists(qnx_file)) {
+                std::ifstream qnx_source(qnx_file);
+                qnx_source >> qnx;
+            }
+
+            check(embedded_profile_gauge_observer(id) == qnx.value("gauge_observer", std::string{}),
+                  "the catalog keeps the Gauge observer that profile-qnx.json declares");
             const auto &definition = item.at("definition");
             const auto platform = profile_platform(definition);
             const auto board = profile_board(definition);
@@ -778,6 +788,8 @@ int main(int argc, char **argv) {
                   "a record without a platform declares none, whatever profile it names");
         }
 
+        check(embedded_profile_gauge_observer("local-profile-copy").empty(),
+              "a profile outside the catalog declares no Gauge observer");
         const Json declared = {{"platform", "passion"}, {"board", "8155"}};
         check(record_declares(declared, ProfilePlatform::passion, ProfileBoard::sa8155) &&
                       !record_declares(declared, ProfilePlatform::qinggan11,
