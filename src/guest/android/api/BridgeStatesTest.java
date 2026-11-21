@@ -34,6 +34,7 @@ public final class BridgeStatesTest {
             "voyemu:text_status", "none"
         };
         String[] all = new String[privacy.length + properties.length];
+
         System.arraycopy(privacy, 0, all, 0, privacy.length);
         System.arraycopy(properties, 0, all, privacy.length, properties.length);
 
@@ -49,6 +50,8 @@ public final class BridgeStatesTest {
                                 "voyemu:hovered", "false",
                                 "voyemu:shown", "false",
                                 "voyemu:transient_state", "true",
+                                "voyemu:checkable", "true",
+                                "voyemu:scrollable", "false",
                                 "voyemu:elevation", "4.5",
                                 "voyemu:translation_z", "unknown",
                                 "voyemu:animation", "running"));
@@ -57,6 +60,8 @@ public final class BridgeStatesTest {
         require(Boolean.FALSE.equals(states.get("activated")));
         require(Boolean.FALSE.equals(states.get("shown")));
         require(Boolean.TRUE.equals(states.get("transient_state")));
+        require(Boolean.TRUE.equals(states.get("checkable")));
+        require(Boolean.FALSE.equals(states.get("scrollable")));
         require(Double.valueOf(4.5).equals(states.get("elevation")));
         require(states.containsKey("translation_z") && states.get("translation_z") == null);
         require("running".equals(states.get("animation")));
@@ -146,10 +151,73 @@ public final class BridgeStatesTest {
         require("unavailable".equals(outside.get("status")) && !outside.containsKey("progress"));
     }
 
+    /** One editor node as the bridge frames it, with its hint and selection. */
+    private static ViewDump.Node editor(String sensitive, String password, String inputType) {
+        return node(
+                "android.widget.EditText",
+                "voyemu:bridge_version",
+                "1",
+                "voyemu:sensitive",
+                sensitive,
+                "voyemu:editable",
+                "true",
+                "voyemu:password",
+                password,
+                "voyemu:input_type",
+                inputType,
+                "voyemu:text_status",
+                "true".equals(sensitive) ? "redacted" : "available",
+                "voyemu:hint",
+                "Город",
+                "voyemu:showing_hint",
+                "false",
+                "voyemu:selection_start",
+                "1",
+                "voyemu:selection_end",
+                "6",
+                "text:mText",
+                "Москва");
+    }
+
+    private static void editors() {
+        Map<String, Object> city = BridgeMetadata.editor(editor("false", "false", "1"));
+
+        require("available".equals(city.get("editor_status")));
+        require("Город".equals(city.get("hint")) && Boolean.FALSE.equals(city.get("showing_hint")));
+        require(
+                Integer.valueOf(1).equals(city.get("selection_start"))
+                        && Integer.valueOf(6).equals(city.get("selection_end")));
+        require(
+                "available".equals(city.get("selection_status"))
+                        && "utf16".equals(city.get("selection_unit")));
+        require("Москва".equals(BridgeMetadata.text(editor("false", "false", "1"))));
+        Map<String, Object> secret = BridgeMetadata.editor(editor("true", "true", "129"));
+        require(
+                "redacted".equals(secret.get("editor_status"))
+                        && "redacted".equals(secret.get("selection_status"))
+                        && !secret.containsKey("hint")
+                        && !secret.containsKey("selection_start")
+                        && secret.get("selection_unit") == null);
+        require(BridgeMetadata.text(editor("true", "true", "129")).isEmpty());
+        Map<String, Object> label = BridgeMetadata.editor(view());
+        require(
+                "unsupported".equals(label.get("editor_status"))
+                        && "unsupported".equals(label.get("selection_status"))
+                        && !label.containsKey("hint"));
+        Map<String, Object> legacy =
+                BridgeMetadata.editor(node("android.widget.EditText", "voyemu:hint", "Город"));
+        require(
+                "unknown".equals(legacy.get("editor_status"))
+                        && "unknown".equals(legacy.get("selection_status"))
+                        && legacy.containsKey("selection_unit")
+                        && legacy.get("selection_unit") == null);
+    }
+
     public static void main(String[] args) {
         states();
+        editors();
         descriptions();
         progress();
-        System.out.println("Bridge state, description and progress metadata tests passed");
+        System.out.println("Bridge state, editor, description and progress metadata tests passed");
     }
 }

@@ -114,15 +114,9 @@ public final class GuestPhaseTest {
         require(!maximum.isEmpty() && maximum.length() <= 256);
         rejectedWindowEvents();
         GuestPhase.Phase[] readiness = {
-            GuestPhase.Phase.AX_INVENTORY_BEGIN,
-            GuestPhase.Phase.AX_INVENTORY_READY,
-            GuestPhase.Phase.AX_INVENTORY_MISSING,
-            GuestPhase.Phase.AX_REPAIR_BEGIN,
-            GuestPhase.Phase.AX_REPAIR_READY,
-            GuestPhase.Phase.COVERAGE_BEGIN,
-            GuestPhase.Phase.COVERAGE_VERIFIED,
-            GuestPhase.Phase.COVERAGE_NO_APPLICATION_ROOT,
-            GuestPhase.Phase.COVERAGE_UNCLASSIFIED_OWNER_REJECTED
+            GuestPhase.Phase.DISPLAY_RESOLVED,
+            GuestPhase.Phase.IDENTITY_BEGIN,
+            GuestPhase.Phase.IDENTITY_END
         };
         readinessMarkers(readiness);
         rejectedEvents();

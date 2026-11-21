@@ -27,6 +27,9 @@ final class AttachedJson {
                 .put("wm_order", window.order == null ? JSONObject.NULL : window.order)
                 .put("wm_order_verified", window.order != null)
                 .put("touchable", window.touchable == null ? JSONObject.NULL : window.touchable)
+                .put(
+                        "current_focus",
+                        window.currentFocus == null ? JSONObject.NULL : window.currentFocus)
                 .put("read_complete", false)
                 .put("owner_uid", window.ownerUid == null ? JSONObject.NULL : window.ownerUid)
                 .put(
@@ -86,8 +89,6 @@ final class AttachedJson {
                 .put("description_status", BridgeMetadata.descriptionStatus(node))
                 .put("text_redacted", !safeText)
                 .put("text_encoding", "legacy_dump_escaped_lf_cr")
-                .put("editor_status", "unsupported")
-                .put("selection_status", "unsupported")
                 .put(
                         "redaction_reason",
                         safeText ? JSONObject.NULL : "bridge_privacy_verdict_missing_or_sensitive")
@@ -134,6 +135,12 @@ final class AttachedJson {
 
         for (java.util.Map.Entry<String, Object> state : BridgeMetadata.states(node).entrySet()) {
             n.put(state.getKey(), state.getValue() == null ? JSONObject.NULL : state.getValue());
+        }
+    }
+
+    static void putEditor(JSONObject n, ViewDump.Node node) throws Exception {
+        for (java.util.Map.Entry<String, Object> field : BridgeMetadata.editor(node).entrySet()) {
+            n.put(field.getKey(), field.getValue() == null ? JSONObject.NULL : field.getValue());
         }
     }
 

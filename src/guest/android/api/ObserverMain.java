@@ -2,7 +2,6 @@ package com.voyemu.api;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
-import android.graphics.Rect;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.os.Build;
@@ -10,8 +9,6 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
-import android.view.accessibility.AccessibilityNodeInfo;
-import android.view.accessibility.AccessibilityWindowInfo;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -32,10 +29,8 @@ import java.util.UUID;
  * code endpoint.
  */
 public final class ObserverMain {
-    private static final int MAX_NODES = 12000, MAX_DEPTH = 80, MAX_BYTES = 6 * 1024 * 1024;
+    private static final int MAX_NODES = 12000, MAX_BYTES = 6 * 1024 * 1024;
     private static final ThreadLocal<Long> DEADLINES = new ThreadLocal<>();
-    private static final ThreadLocal<int[]> SURFACE_SIZE = new ThreadLocal<>();
-    private static final ThreadLocal<int[]> COUNTS = new ThreadLocal<>();
     private static final java.util.concurrent.atomic.AtomicLong DISPLAY_GENERATION =
             new java.util.concurrent.atomic.AtomicLong();
     private static final String EPOCH = UUID.randomUUID().toString();
@@ -48,7 +43,6 @@ public final class ObserverMain {
             new java.util.concurrent.ConcurrentHashMap<>();
     private static volatile long sourceDeadline;
     private static volatile boolean running = true;
-    private static String selectedPlatform = "";
     private static HandlerThread callbacks;
     private static UiAutomation automation;
     private static Method disconnect;
@@ -77,10 +71,6 @@ public final class ObserverMain {
 
             return id;
         }
-    }
-
-    private static JSONArray bounds(Rect value) throws Exception {
-        return new JSONArray(new int[] {value.left, value.top, value.right, value.bottom});
     }
 
     private static JSONArray bounds(int[] value) throws Exception {
@@ -185,225 +175,6 @@ public final class ObserverMain {
         }
     }
 
-    private static JSONObject identity(AccessibilityWindowInfo window) throws Exception {
-        Rect rect = new Rect();
-
-        window.getBoundsInScreen(rect);
-        AccessibilityNodeInfo root = window.getRoot();
-        String packageName = "";
-
-        try {
-            if (root != null) {
-                packageName = Geometry.text(root.getPackageName(), false);
-            }
-        } finally {
-            if (root != null) {
-                root.recycle();
-            }
-        }
-
-        JSONObject value =
-                new JSONObject()
-                        .put("id", window.getId())
-                        .put("type", window.getType())
-                        .put("layer", window.getLayer())
-                        .put("active", window.isActive())
-                        .put("input_focused", window.isFocused())
-                        .put("accessibility_focused", window.isAccessibilityFocused())
-                        .put("title", Geometry.text(window.getTitle(), false))
-                        .put("bounds", bounds(rect))
-                        .put("package", packageName)
-                        .put("component", JSONObject.NULL)
-                        .put("identity_basis", "accessibility_window_id_and_metadata");
-
-        if (Build.VERSION.SDK_INT == 30) {
-            value.put("display_id", window.getDisplayId());
-        }
-
-        return value;
-    }
-
-    private static List<AccessibilityWindowInfo> windows() {
-        List<AccessibilityWindowInfo> result = automation.getWindows();
-
-        check(result != null && result.size() <= 64, "window_limit");
-
-        return result;
-    }
-
-    // Compares identity on purpose: the same Binder, token or instance, never an equal one.
-    @SuppressWarnings("ReferenceEquality")
-    private static List<AccessibilityWindowInfo> windows(int displayId, boolean interactive) {
-        if (!interactive) {
-            return windows();
-        }
-
-        check(Build.VERSION.SDK_INT == 30, "interactive_scope_unsupported");
-        phase(GuestPhase.Phase.AX_INVENTORY_BEGIN);
-        android.util.SparseArray<List<AccessibilityWindowInfo>> all =
-                automation.getWindowsOnAllDisplays();
-        check(all != null, "window_limit");
-        List<AccessibilityWindowInfo> selected = all.get(displayId);
-        phase(
-                selected == null
-                        ? GuestPhase.Phase.AX_INVENTORY_MISSING
-                        : GuestPhase.Phase.AX_INVENTORY_READY);
-        boolean accepted = false;
-
-        try {
-            check(all.size() <= 16, "window_limit");
-
-            if (selected == null) {
-                throw new EmptyTreeRecovery.InventoryUnavailable();
-            }
-
-            check(selected.size() <= 64, "application_window_unverified");
-            java.util.Set<Integer> ids = new java.util.HashSet<>();
-
-            for (AccessibilityWindowInfo window : selected) {
-                check(
-                        window != null
-                                && window.getDisplayId() == displayId
-                                && ids.add(window.getId()),
-                        "window_display_conflict");
-            }
-
-            accepted = true;
-
-            return selected;
-        } finally {
-            for (int i = 0; i < all.size(); ++i) {
-                List<AccessibilityWindowInfo> windows = all.valueAt(i);
-
-                if (windows != null && (!accepted || windows != selected)) {
-                    for (AccessibilityWindowInfo window : windows) {
-                        if (window != null) {
-                            window.recycle();
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private static JSONArray identities(List<AccessibilityWindowInfo> windows) throws Exception {
-        JSONArray result = new JSONArray();
-
-        for (AccessibilityWindowInfo window : windows) {
-            result.put(identity(window));
-        }
-
-        return result;
-    }
-
-    private static void tree(
-            AccessibilityNodeInfo node,
-            String parent,
-            int depth,
-            int window,
-            int[] viewport,
-            JSONArray output,
-            String role)
-            throws Exception {
-        String id = treeNode(node, parent, depth, window, viewport, output, role);
-        int count = node.getChildCount();
-
-        check(count >= 0 && count <= MAX_NODES, "child_limit");
-
-        for (int i = 0; i < count; ++i) {
-            check(true, "deadline");
-            AccessibilityNodeInfo child = node.getChild(i);
-            check(child != null, "stale_child");
-
-            try {
-                tree(child, id, depth + 1, window, viewport, output, role);
-            } finally {
-                child.recycle();
-            }
-        }
-    }
-
-    private static String treeNode(
-            AccessibilityNodeInfo node,
-            String parent,
-            int depth,
-            int window,
-            int[] viewport,
-            JSONArray output,
-            String role)
-            throws Exception {
-        check(depth <= MAX_DEPTH && ++COUNTS.get()[0] <= MAX_NODES, "node_limit");
-        check(node.refresh(), "stale_node");
-        check(node.getWindowId() == window, "node_window_changed");
-        String id = Integer.toString(COUNTS.get()[0]);
-        Rect rect = new Rect();
-        node.getBoundsInScreen(rect);
-        int[] clipped =
-                Geometry.clip(
-                        rect.left,
-                        rect.top,
-                        rect.right,
-                        rect.bottom,
-                        viewport,
-                        SURFACE_SIZE.get()[0],
-                        SURFACE_SIZE.get()[1]);
-        boolean visible = node.isVisibleToUser(),
-                enabled = node.isEnabled(),
-                clickable = node.isClickable();
-        boolean password = node.isPassword();
-        JSONObject value =
-                new JSONObject()
-                        .put("id", id)
-                        .put("parent", parent == null ? JSONObject.NULL : parent)
-                        .put("window_id", window)
-                        .put("screen", role)
-                        .put("resource_id", Geometry.text(node.getViewIdResourceName(), false))
-                        .put("package", Geometry.text(node.getPackageName(), false))
-                        .put("class", Geometry.text(node.getClassName(), false))
-                        .put("text", Geometry.text(node.getText(), password))
-                        .put("description", Geometry.text(node.getContentDescription(), password))
-                        .put("text_redacted", password)
-                        .put("bounds", bounds(rect))
-                        .put("clipped_bounds", bounds(clipped))
-                        .put("visible", visible)
-                        .put("enabled", enabled)
-                        .put("clickable", clickable)
-                        .put("checkable", node.isCheckable())
-                        .put("checked", node.isChecked())
-                        .put("selected", node.isSelected())
-                        .put("scrollable", node.isScrollable())
-                        .put("focused", node.isFocused())
-                        .put("long_clickable", node.isLongClickable())
-                        .put("focusable", node.isFocusable())
-                        .put("actionable", false)
-                        .put(
-                                "actionable_candidate",
-                                Geometry.actionable(visible, enabled, clickable, clipped))
-                        .put("occlusion", "unknown")
-                        .put("touchability", "unknown")
-                        .put("identity_scope", "this_observation_only")
-                        .put("actionable_basis", "node_state_and_viewport_only");
-        Map<String, Object> editor =
-                EditorMetadata.fields(
-                        node.isEditable(),
-                        password,
-                        password ? null : node.getHintText(),
-                        !password && node.isShowingHintText(),
-                        password ? -1 : node.getTextSelectionStart(),
-                        password ? -1 : node.getTextSelectionEnd());
-
-        for (Map.Entry<String, Object> field : editor.entrySet()) {
-            value.put(
-                    field.getKey(), field.getValue() == null ? JSONObject.NULL : field.getValue());
-        }
-
-        COUNTS.get()[1] += value.toString().getBytes(StandardCharsets.UTF_8).length + 1;
-        check(COUNTS.get()[1] <= MAX_BYTES - 65536, "output_limit");
-        output.put(value);
-
-        return id;
-    }
-
     /** Returns the requested surface flags by slot: primary, secondary and rear. */
     private static boolean[] requestedSurfaces(JSONArray requested) throws Exception {
         boolean[] wanted = new boolean[Surfaces.SCREENS.length];
@@ -458,19 +229,16 @@ public final class ObserverMain {
             checkSelector(selector);
         }
 
-        JSONArray surfaces = new JSONArray();
-        boolean attached =
-                "all_attached"
-                        .equals(
-                                request.optJSONObject("scope") == null
-                                        ? ""
-                                        : request.getJSONObject("scope").optString("windows"));
+        // Every read uses the attached windows; all_attached is the only scope.
+        JSONObject scope = request.optJSONObject("scope");
+        check(
+                scope == null || "all_attached".equals(scope.optString("windows")),
+                "unsupported_scope");
         boolean parallel = request.has("parallel_surfaces");
 
         if (parallel) {
             check(
                     Boolean.TRUE.equals(request.opt("parallel_surfaces"))
-                            && attached
                             && primary
                             && secondary
                             && !rear
@@ -478,493 +246,7 @@ public final class ObserverMain {
                     "parallel_surfaces_unsupported");
         }
 
-        if (attached) {
-            return attached(selector, wanted, start, beforeBoot, parallel);
-        }
-
-        if ("interactive"
-                .equals(
-                        request.optJSONObject("scope") == null
-                                ? ""
-                                : request.getJSONObject("scope").optString("windows"))) {
-            return interactive(request, wanted, start, beforeBoot);
-        }
-
-        if (secondary || rear) {
-            return withOtherDisplays(request, selector, wanted, start, beforeBoot);
-        }
-
-        if (primary) {
-            surfaces.put(accessibility(selector, 0, "primary", false));
-        }
-
-        check(beforeBoot.equals(boot()), "boot_changed");
-
-        return new JSONObject()
-                .put("schema", 1)
-                .put("ok", true)
-                .put("observation_id", UUID.randomUUID().toString())
-                .put("boot_id", beforeBoot)
-                .put("observer_pid", Process.myPid())
-                .put("observer_epoch", EPOCH)
-                .put("started_uptime_ms", start)
-                .put("completed_uptime_ms", SystemClock.uptimeMillis())
-                .put("surfaces", surfaces);
-    }
-
-    /** Reads the other displays through their attached windows, after the primary display. */
-    private static JSONObject withOtherDisplays(
-            JSONObject request,
-            JSONObject selector,
-            boolean[] wanted,
-            long start,
-            String beforeBoot)
-            throws Exception {
-        JSONObject others =
-                attached(
-                        selector,
-                        new boolean[] {false, wanted[1], wanted[2]},
-                        start,
-                        beforeBoot,
-                        false);
-
-        if (!wanted[0]) {
-            return others;
-        }
-
-        JSONObject primaryRequest =
-                new JSONObject(request.toString())
-                        .put("surfaces", new JSONArray().put("media_primary"));
-        JSONObject result = observe(primaryRequest);
-        JSONArray read = others.getJSONArray("surfaces");
-
-        for (int i = 0; i < read.length(); ++i) {
-            result.getJSONArray("surfaces").put(read.getJSONObject(i));
-        }
-
-        result.put("started_uptime_ms", start).put("atomic_ui_state", false);
-
-        return result;
-    }
-
-    private static JSONObject accessibility(
-            JSONObject selector, int displayId, String role, boolean interactive) throws Exception {
-        android.graphics.Point size = realSize(displayId);
-
-        SURFACE_SIZE.set(new int[] {size.x, size.y});
-        connect();
-        List<AccessibilityWindowInfo> original = windows(displayId, interactive);
-
-        try {
-            JSONArray before = identities(original), elements = new JSONArray();
-            COUNTS.set(new int[2]);
-            COUNTS.get()[1] = before.toString().getBytes(StandardCharsets.UTF_8).length;
-            check(COUNTS.get()[1] <= MAX_BYTES - 65536, "output_limit");
-            JSONArray unavailable = new JSONArray();
-            WindowCoverage coverage =
-                    new WindowCoverage(displayId, Build.VERSION.SDK_INT == 30, selectedPlatform);
-
-            for (AccessibilityWindowInfo window : original) {
-                readAccessibilityWindow(window, selector, role, elements, unavailable, coverage);
-            }
-
-            requireSameWindows(before, displayId, interactive);
-
-            if (coverage.needsOwnerVerification()
-                    || coverage.reconcilesNavigationPanels(interactive)) {
-                verifyOwners(coverage, original, size, interactive, unavailable);
-                requireSameWindows(before, displayId, interactive);
-            }
-
-            verifyCoverage(coverage, selector != null, elements.length(), original.size());
-            JSONObject surface =
-                    new JSONObject()
-                            .put("surface", "media_" + role)
-                            .put("screen", role)
-                            .put("display_id", displayId)
-                            .put("width", size.x)
-                            .put("height", size.y)
-                            .put("status", unavailable.length() == 0 ? "ok" : "partial")
-                            .put("complete", unavailable.length() == 0)
-                            .put("unavailable_windows", unavailable)
-                            .put("windows", before)
-                            .put("nodes", elements)
-                            .put(
-                                    "scope",
-                                    interactive
-                                            ? "api30_interactive"
-                                            : ObserverPlatform.defaultScope(Build.VERSION.SDK_INT))
-                            .put("coverage_basis", coverage.basis())
-                            .put("atomic_ui_state", false);
-            putCoverageOwner(surface, coverage.verifiedOwner());
-
-            if (interactive) {
-                surface.put("selection_coverage", "interactive_windows_only");
-            }
-
-            if (selector != null) {
-                surface.put("selection", "resource_id").put("matched_count", elements.length());
-            }
-
-            return surface;
-        } finally {
-            for (AccessibilityWindowInfo window : original) {
-                window.recycle();
-            }
-        }
-    }
-
-    private static android.graphics.Point realSize(int displayId) throws Exception {
-        Object displayManager =
-                Class.forName("android.hardware.display.DisplayManagerGlobal")
-                        .getMethod("getInstance")
-                        .invoke(null);
-        android.view.Display display =
-                (android.view.Display)
-                        displayManager
-                                .getClass()
-                                .getMethod("getRealDisplay", int.class)
-                                .invoke(displayManager, displayId);
-
-        check(display != null, "display_unavailable");
-        android.graphics.Point size = new android.graphics.Point();
-        display.getRealSize(size);
-        check(size.x > 0 && size.x <= 3840 && size.y > 0 && size.y <= 2160, "display_unavailable");
-
-        return size;
-    }
-
-    private static void readAccessibilityWindow(
-            AccessibilityWindowInfo window,
-            JSONObject selector,
-            String role,
-            JSONArray elements,
-            JSONArray unavailable,
-            WindowCoverage coverage)
-            throws Exception {
-        Rect rect = new Rect();
-
-        window.getBoundsInScreen(rect);
-        AccessibilityNodeInfo root = window.getRoot();
-        coverage.add(window.getType(), root != null);
-
-        if (root != null && window.getType() == 3 && window.isActive() && window.isFocused()) {
-            coverage.noteFocusedSystemRoot(
-                    window.getType(),
-                    true,
-                    true,
-                    true,
-                    Geometry.text(root.getPackageName(), false));
-        }
-
-        if (root == null) {
-            unavailable.put(window.getId());
-
-            return;
-        }
-
-        try {
-            int[] viewport = new int[] {rect.left, rect.top, rect.right, rect.bottom};
-
-            if (selector == null) {
-                tree(root, null, 0, window.getId(), viewport, elements, role);
-            } else {
-                selectedTrees(root, selector, window.getId(), viewport, elements, role);
-            }
-        } finally {
-            root.recycle();
-        }
-    }
-
-    private static void selectedTrees(
-            AccessibilityNodeInfo root,
-            JSONObject selector,
-            int window,
-            int[] viewport,
-            JSONArray elements,
-            String role)
-            throws Exception {
-        List<AccessibilityNodeInfo> matches =
-                root.findAccessibilityNodeInfosByViewId(selector.getString("resource_id"));
-
-        check(matches != null, "selector_unavailable");
-
-        try {
-            check(matches.size() <= 64, "selector_limit");
-
-            for (AccessibilityNodeInfo match : matches) {
-                check(match != null, "stale_match");
-                check(match.refresh(), "stale_match");
-
-                if (selector.has("package")
-                        && !selector.getString("package")
-                                .equals(Geometry.text(match.getPackageName(), false))) {
-                    continue;
-                }
-
-                check(
-                        selector.getString("resource_id")
-                                .equals(Geometry.text(match.getViewIdResourceName(), false)),
-                        "selector_changed");
-                check(COUNTS.get()[0] < 64, "selector_limit");
-                treeNode(match, null, 0, window, viewport, elements, role);
-            }
-        } finally {
-            for (AccessibilityNodeInfo match : matches) {
-                if (match != null) {
-                    match.recycle();
-                }
-            }
-        }
-    }
-
-    private static void requireSameWindows(JSONArray before, int displayId, boolean interactive)
-            throws Exception {
-        List<AccessibilityWindowInfo> current = windows(displayId, interactive);
-
-        try {
-            check(before.toString().equals(identities(current).toString()), "window_changed");
-        } finally {
-            for (AccessibilityWindowInfo window : current) {
-                window.recycle();
-            }
-        }
-    }
-
-    private static void verifyOwners(
-            WindowCoverage coverage,
-            List<AccessibilityWindowInfo> original,
-            android.graphics.Point size,
-            boolean interactive,
-            JSONArray unavailable)
-            throws Exception {
-        java.util.Map<String, ViewServer.Window> owned = VIEW_SERVER.list(DEADLINES.get());
-
-        ViewServer.assignDisplays(owned, ViewServer.metadata(DEADLINES.get()));
-        String ownedBefore = ViewServer.identities(owned);
-        java.util.List<WindowCoverage.Owner> owners = new java.util.ArrayList<>();
-        WindowCoverage.Owner drawerOwner = null;
-
-        for (ViewServer.Window window : owned.values()) {
-            if (window.display == null || window.type == null) {
-                continue;
-            }
-
-            WindowCoverage.Owner owner =
-                    new WindowCoverage.Owner(
-                            window.hash,
-                            window.display,
-                            window.type,
-                            window.ownerPackage,
-                            window.frame,
-                            new WindowCoverage.State(
-                                    window.touchable,
-                                    window.visible,
-                                    window.hasSurface,
-                                    window.focusable,
-                                    window.drawn,
-                                    window.viewVisible));
-            owners.add(owner);
-
-            if ("VehicleHiBoardBarNew".equals(window.title)
-                    && Boolean.TRUE.equals(window.currentFocus)) {
-                drawerOwner = owner;
-            }
-        }
-
-        for (AccessibilityWindowInfo window : original) {
-            addOwnedWindow(coverage, window, size, owners, drawerOwner);
-        }
-
-        if (coverage.reconcilesNavigationPanels(interactive)) {
-            recordNavigationPanels(coverage, owned, unavailable);
-        }
-
-        java.util.Map<String, ViewServer.Window> ownedAfter = VIEW_SERVER.list(DEADLINES.get());
-        ViewServer.assignDisplays(ownedAfter, ViewServer.metadata(DEADLINES.get()));
-        check(ownedBefore.equals(ViewServer.identities(ownedAfter)), "window_changed");
-    }
-
-    private static void addOwnedWindow(
-            WindowCoverage coverage,
-            AccessibilityWindowInfo window,
-            android.graphics.Point size,
-            java.util.List<WindowCoverage.Owner> owners,
-            WindowCoverage.Owner drawerOwner) {
-        AccessibilityNodeInfo root = window.getRoot();
-
-        try {
-            Rect frame = new Rect();
-            window.getBoundsInScreen(frame);
-            coverage.addOwnedNavigationPanel(
-                    window.getType(),
-                    root != null && root.refresh(),
-                    root == null ? null : Geometry.text(root.getPackageName(), false),
-                    new int[] {frame.left, frame.top, frame.right, frame.bottom},
-                    new int[] {0, 0, size.x, size.y},
-                    owners);
-            boolean refreshed = root != null && root.refresh();
-            String owner = root == null ? null : Geometry.text(root.getPackageName(), false);
-            int[] bounds = {frame.left, frame.top, frame.right, frame.bottom};
-            coverage.addOwnedUnclassified(
-                    window.getType(),
-                    refreshed,
-                    window.isActive(),
-                    window.isFocused(),
-                    owner,
-                    bounds,
-                    owners);
-            coverage.addOwnedVehicleDrawer(
-                    window.getType(),
-                    refreshed,
-                    window.isActive(),
-                    window.isFocused(),
-                    owner,
-                    bounds,
-                    drawerOwner);
-        } finally {
-            if (root != null) {
-                root.recycle();
-            }
-        }
-    }
-
-    private static void recordNavigationPanels(
-            WindowCoverage coverage,
-            java.util.Map<String, ViewServer.Window> owned,
-            JSONArray unavailable) {
-        for (ViewServer.Window window : owned.values()) {
-            if (window.display == null || window.type == null) {
-                continue;
-            }
-
-            WindowCoverage.Owner owner =
-                    new WindowCoverage.Owner(
-                            window.hash,
-                            window.display,
-                            window.type,
-                            window.ownerPackage,
-                            window.frame,
-                            new WindowCoverage.State(
-                                    window.touchable,
-                                    window.visible,
-                                    window.hasSurface,
-                                    window.focusable,
-                                    null,
-                                    null));
-
-            if (coverage.recordNavigationPanel(owner, window.drawn, window.viewVisible)) {
-                unavailable.put(window.hash);
-            }
-        }
-    }
-
-    private static void verifyCoverage(
-            WindowCoverage coverage, boolean selected, int elements, int windows) {
-        phase(GuestPhase.Phase.COVERAGE_BEGIN);
-
-        try {
-            coverage.verifyContent(selected, elements, windows);
-        } catch (IllegalStateException rejected) {
-            if ("application_window_unverified".equals(rejected.getMessage())) {
-                phase(
-                        coverage.needsOwnerVerification()
-                                ? GuestPhase.Phase.COVERAGE_UNCLASSIFIED_OWNER_REJECTED
-                                : GuestPhase.Phase.COVERAGE_NO_APPLICATION_ROOT);
-            }
-
-            throw rejected;
-        }
-
-        phase(GuestPhase.Phase.COVERAGE_VERIFIED);
-    }
-
-    private static void putCoverageOwner(JSONObject surface, WindowCoverage.Owner verifiedOwner)
-            throws Exception {
-        if (verifiedOwner == null) {
-            return;
-        }
-
-        surface.put(
-                "coverage_owner",
-                new JSONObject()
-                        .put(
-                                "identity_basis",
-                                ObserverPlatform.provenance(
-                                        Build.VERSION.SDK_INT,
-                                        "stable_",
-                                        "windowstate_owner_type_frame"))
-                        .put("id", verifiedOwner.id)
-                        .put("display_id", verifiedOwner.display)
-                        .put("type", verifiedOwner.type)
-                        .put("package", verifiedOwner.packageName)
-                        .put("frame", bounds(verifiedOwner.frame)));
-    }
-
-    private static JSONObject interactive(
-            JSONObject request, boolean[] wanted, long start, String beforeBoot) throws Exception {
-        boolean primary = wanted[0], secondary = wanted[1], rear = wanted[2];
-
-        check(Build.VERSION.SDK_INT == 30, "interactive_scope_unsupported");
-        long generation = DISPLAY_GENERATION.get();
-        JSONArray surfaces = new JSONArray();
-        JSONObject selector = request.optJSONObject("selector");
-
-        if (primary) {
-            surfaces.put(accessibility(selector, 0, "primary", true));
-        }
-
-        if (secondary || rear) {
-            Object manager =
-                    Class.forName("android.hardware.display.DisplayManagerGlobal")
-                            .getMethod("getInstance")
-                            .invoke(null);
-            int selected = -1, rearDisplay = -1;
-
-            for (int id : (int[]) manager.getClass().getMethod("getDisplayIds").invoke(manager)) {
-                android.view.Display display =
-                        (android.view.Display)
-                                manager.getClass()
-                                        .getMethod("getRealDisplay", int.class)
-                                        .invoke(manager, id);
-
-                if (display == null) {
-                    continue;
-                }
-
-                if (SecondaryDisplay.matches(30, id, display.getName(), uniqueId(display))) {
-                    check(!secondary || selected == -1, "secondary_display_ambiguous");
-                    selected = id;
-                } else if (id > 0 && Surfaces.rear(uniqueId(display))) {
-                    rearDisplay = id;
-                }
-            }
-
-            if (secondary) {
-                check(selected >= 0, "display_unavailable");
-                surfaces.put(accessibility(selector, selected, "secondary", true));
-            }
-
-            if (rear) {
-                check(rearDisplay >= 0, "display_unavailable");
-                surfaces.put(accessibility(selector, rearDisplay, "rear", true));
-            }
-        }
-
-        check(generation == DISPLAY_GENERATION.get(), "display_changed");
-        check(beforeBoot.equals(boot()), "boot_changed");
-
-        return new JSONObject()
-                .put("schema", 1)
-                .put("ok", true)
-                .put("observation_id", UUID.randomUUID().toString())
-                .put("boot_id", beforeBoot)
-                .put("observer_pid", Process.myPid())
-                .put("observer_epoch", EPOCH)
-                .put("started_uptime_ms", start)
-                .put("completed_uptime_ms", SystemClock.uptimeMillis())
-                .put("surfaces", surfaces)
-                .put("atomic_ui_state", false);
+        return attached(selector, wanted, start, beforeBoot, parallel);
     }
 
     private static byte[] line(InputStream in) throws Exception {
@@ -1019,7 +301,8 @@ public final class ObserverMain {
             throws Exception {
         long displayBefore = DISPLAY_GENERATION.get();
         android.view.Display[] found = new android.view.Display[Surfaces.SCREENS.length];
-        boolean ambiguousSecondary = resolveDisplays(found, parallel);
+        // An ambiguous secondary display rejects only a sequential read of that screen.
+        boolean ambiguousSecondary = resolveDisplays(found, parallel || !wanted[1]);
         android.view.Display[] selected = new android.view.Display[found.length];
         boolean resolved = true;
 
@@ -1084,10 +367,10 @@ public final class ObserverMain {
 
     /**
      * Stores the primary display, the only matching secondary display and the rear display in
-     * found; returns whether the secondary display is ambiguous, which only a parallel read
-     * tolerates.
+     * found; returns whether the secondary display is ambiguous, which only a tolerant read
+     * accepts.
      */
-    private static boolean resolveDisplays(android.view.Display[] found, boolean parallel)
+    private static boolean resolveDisplays(android.view.Display[] found, boolean tolerant)
             throws Exception {
         Object displays =
                 Class.forName("android.hardware.display.DisplayManagerGlobal")
@@ -1115,7 +398,7 @@ public final class ObserverMain {
                 if (found[1] == null) {
                     found[1] = display;
                 } else {
-                    check(parallel, "secondary_display_ambiguous");
+                    check(tolerant, "secondary_display_ambiguous");
                     ambiguousSecondary = true;
                 }
             }
@@ -1429,10 +712,11 @@ public final class ObserverMain {
             JSONObject w,
             int ordinal)
             throws Exception {
-        String unsupported = WindowReadDiagnostics.unsupportedReason(window.type, window.title);
+        if (WindowReadDiagnostics.unsupportedReason(window.type, window.title) != null) {
+            // A wallpaper surface has no views, so its empty tree is complete.
+            w.put("read_complete", true).put("node_count", 0).put("view_hierarchy", "none");
 
-        if (unsupported != null) {
-            throw new IllegalStateException(unsupported);
+            return;
         }
 
         GuestPhase.mark(GuestPhase.Phase.DUMP_BEGIN, SystemClock.uptimeMillis(), ordinal);
@@ -1536,6 +820,7 @@ public final class ObserverMain {
 
         putPrivacy(n, node, bridge, read);
         AttachedJson.putStates(n, node);
+        AttachedJson.putEditor(n, node);
         String visibility = putVisibility(n, node, bridge, screen, read);
         n.put("raw_layout", AttachedJson.rawLayout(node));
 
@@ -1628,49 +913,6 @@ public final class ObserverMain {
         return visibility;
     }
 
-    private static boolean missingFocusedApplicationRoot(JSONObject value) throws Exception {
-        JSONArray surfaces = value.getJSONArray("surfaces");
-
-        for (int i = 0; i < surfaces.length(); ++i) {
-            JSONObject surface = surfaces.getJSONObject(i);
-
-            if (!ObserverPlatform.defaultScope(Build.VERSION.SDK_INT)
-                            .equals(surface.optString("scope"))
-                    && !"api30_interactive".equals(surface.optString("scope"))) {
-                continue;
-            }
-
-            if (EmptyTreeRecovery.missingInteractivePanel(surface.optString("coverage_basis"))) {
-                return true;
-            }
-
-            JSONArray unavailable = surface.getJSONArray("unavailable_windows");
-            JSONArray windows = surface.getJSONArray("windows");
-
-            for (int j = 0; j < windows.length(); ++j) {
-                JSONObject window = windows.getJSONObject(j);
-                boolean missing = false;
-
-                for (int k = 0; k < unavailable.length(); ++k) {
-                    if (EmptyTreeRecovery.unavailableAccessibilityWindow(
-                            unavailable.get(k), window.getInt("id"))) {
-                        missing = true;
-                    }
-                }
-
-                if (EmptyTreeRecovery.focusedApplicationMissing(
-                        window.getInt("type"),
-                        window.optBoolean("active"),
-                        window.optBoolean("input_focused"),
-                        missing)) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
     private static JSONObject snapshot(JSONObject request) throws Exception {
         long timeout = request.optLong("timeout_ms", 5000);
 
@@ -1684,30 +926,7 @@ public final class ObserverMain {
         sourceDeadline = deadline;
 
         try {
-            final String expectedBoot = boot();
-            JSONObject result =
-                    EmptyTreeRecovery.read(
-                            () -> observe(request),
-                            () -> {
-                                check(true, "deadline");
-                                check(expectedBoot.equals(boot()), "boot_changed");
-                                phase(GuestPhase.Phase.AX_REPAIR_BEGIN);
-
-                                synchronized (ObserverMain.class) {
-                                    detach();
-                                    connect();
-                                }
-
-                                check(expectedBoot.equals(boot()), "boot_changed");
-                                phase(GuestPhase.Phase.AX_REPAIR_READY);
-                                check(true, "deadline");
-                            },
-                            ObserverMain::missingFocusedApplicationRoot,
-                            ObserverPlatform.PASSION.equals(selectedPlatform)
-                                    ? SystemClock::uptimeMillis
-                                    : null,
-                            Thread::sleep,
-                            deadline);
+            JSONObject result = observe(request);
             JSONArray observedSurfaces = result.getJSONArray("surfaces");
 
             for (int i = 0; i < observedSurfaces.length(); ++i) {
@@ -1877,13 +1096,7 @@ public final class ObserverMain {
                                     .put("nano_time", Long.toString(System.nanoTime()))
                                     .put("persistent", true)
                                     .put("parallel_surfaces", true)
-                                    .put(
-                                            "ui_scopes",
-                                            Build.VERSION.SDK_INT == 30
-                                                    ? new JSONArray()
-                                                            .put("all_attached")
-                                                            .put("interactive")
-                                                    : new JSONArray().put("all_attached"));
+                                    .put("ui_scopes", new JSONArray().put("all_attached"));
                 } else if ("close".equals(op)) {
                     response =
                             new JSONObject().put("schema", 1).put("ok", true).put("closed", true);
@@ -1936,8 +1149,6 @@ public final class ObserverMain {
         } finally {
             GuestPhase.end();
             DEADLINES.remove();
-            COUNTS.remove();
-            SURFACE_SIZE.remove();
         }
     }
 
@@ -1975,7 +1186,6 @@ public final class ObserverMain {
             throw new IllegalArgumentException("owned_api28_observer_required");
         }
 
-        selectedPlatform = args.length == 3 ? args[2] : "";
         VIEW_SERVER.onInvalidation(type -> {
             try {
                 JOURNAL.append(

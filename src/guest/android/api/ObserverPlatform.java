@@ -17,8 +17,4 @@ final class ObserverPlatform {
 
         return prefix + "api" + api + "_" + suffix;
     }
-
-    static String defaultScope(int api) {
-        return provenance(api, "", "default_display");
-    }
 }

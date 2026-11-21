@@ -32,11 +32,8 @@ public final class ObserverPlatformTest {
             }
         }
 
-        if (!"api30_default_display".equals(ObserverPlatform.defaultScope(30))
-                || !"stable_api30_windowstate_owner_type_frame"
-                        .equals(
-                                ObserverPlatform.provenance(
-                                        30, "stable_", "windowstate_owner_type_frame"))
+        if (!"api30_windowstate_identity_hash"
+                        .equals(ObserverPlatform.provenance(30, "", "windowstate_identity_hash"))
                 || !"api28_viewserver_dump_wm_text_v1"
                         .equals(
                                 ObserverPlatform.provenance(

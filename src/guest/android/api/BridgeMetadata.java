@@ -35,7 +35,7 @@ final class BridgeMetadata {
 
         return present(node)
                 && Boolean.FALSE.equals(ViewProperties.bool(node, "voyemu:sensitive"))
-                && Boolean.FALSE.equals(ViewProperties.bool(node, "voyemu:editable"))
+                && ViewProperties.bool(node, "voyemu:editable") != null
                 && Boolean.FALSE.equals(ViewProperties.bool(node, "voyemu:password"))
                 && "available".equals(ViewProperties.value(node, "voyemu:text_status"))
                 && kind != 0x81
@@ -88,15 +88,54 @@ final class BridgeMetadata {
     }
 
     /**
-     * The pressed, activated, hovered and effective shown states, transient state, elevation,
-     * translation Z and view animation of a bridge node; each is null when unknown.
+     * The editor status, hint and UTF-16 selection of a bridge node, as Accessibility reports them;
+     * unknown without a privacy verdict, redacted for a sensitive editor.
+     */
+    static Map<String, Object> editor(ViewDump.Node node) {
+        if (!privacyKnown(node)) {
+            Map<String, Object> unknown = new LinkedHashMap<>();
+            unknown.put("editor_status", "unknown");
+            unknown.put("selection_status", "unknown");
+            unknown.put("selection_unit", null);
+
+            return unknown;
+        }
+
+        boolean editable = Boolean.TRUE.equals(ViewProperties.bool(node, "voyemu:editable"));
+        boolean sensitive = Boolean.TRUE.equals(ViewProperties.bool(node, "voyemu:sensitive"));
+        String hint = ViewProperties.value(node, "voyemu:hint");
+        Boolean showing = ViewProperties.bool(node, "voyemu:showing_hint");
+        Integer start = ViewProperties.integer(node, "voyemu:selection_start"),
+                end = ViewProperties.integer(node, "voyemu:selection_end");
+
+        return EditorMetadata.fields(
+                editable,
+                sensitive,
+                hint,
+                Boolean.TRUE.equals(showing),
+                start == null || start < 0 ? -1 : start,
+                end == null || end < 0 ? -1 : end);
+    }
+
+    /**
+     * The pressed, activated, hovered and effective shown states, transient state, checkable and
+     * scrollable states, elevation, translation Z and view animation of a bridge node; each is null
+     * when unknown.
      */
     static Map<String, Object> states(ViewDump.Node node) {
         Map<String, Object> output = new LinkedHashMap<>();
         boolean bridge = present(node);
 
         for (String name :
-                new String[] {"pressed", "activated", "hovered", "shown", "transient_state"}) {
+                new String[] {
+                    "pressed",
+                    "activated",
+                    "hovered",
+                    "shown",
+                    "transient_state",
+                    "checkable",
+                    "scrollable"
+                }) {
             output.put(name, bridge ? ViewProperties.bool(node, "voyemu:" + name) : null);
         }
 
@@ -554,6 +593,7 @@ final class BridgeMetadata {
     private static void identity(ViewDump.Node node, Map<String, Object> output, String key) {
         boolean available =
                 "available".equals(ViewProperties.value(node, key + "_identity_status"));
+
         output.put("identity_status", available ? "available" : "unavailable");
 
         if (!available) {

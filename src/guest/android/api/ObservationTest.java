@@ -96,8 +96,9 @@ public final class ObservationTest {
         require(BridgeMetadata.text(roundTrip).equals(text));
         require(BridgeMetadata.resourceId(roundTrip).equals("injected.pkg:id/consent"));
         require("injected.pkg:id/consent".equals(BridgeMetadata.resourceId(typed)));
+        // A non-password editor shows its text, as Accessibility does.
         bridge.put("voyemu:editable", "true");
-        require(BridgeMetadata.text(typed).isEmpty());
+        require(BridgeMetadata.text(typed).equals(text));
         bridge.put("voyemu:editable", "false");
         bridge.put("voyemu:password", "true");
         require(BridgeMetadata.text(typed).isEmpty());
