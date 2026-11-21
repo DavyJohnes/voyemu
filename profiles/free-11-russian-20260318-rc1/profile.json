@@ -577,6 +577,7 @@
     "wheel-platform": "components/wheel-platform",
     "gallery-arm64-libraries": "components/gallery-arm64-libraries",
     "oem-power": "components/oem-power",
+    "view-observation": "components/view-observation",
     "bluetooth": "components/bluetooth",
     "can-simulator": "components/can-simulator",
     "early-inputs": "components/early-inputs",
@@ -886,6 +887,12 @@
       "artifact": "files:early-inputs-init",
       "type": "file",
       "target": "/system/etc/init/early-inputs.rc",
+      "mode": "0644"
+    },
+    {
+      "artifact": "component:view-observation",
+      "type": "file",
+      "target": "/system/framework/framework.jar",
       "mode": "0644"
     },
     {

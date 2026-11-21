@@ -17,6 +17,17 @@ std::string clean(std::string value) {
 }
 } // namespace
 
+std::string ui_observer_platform(const Json &binding) {
+    if (!binding.contains("profile")) {
+        return {};
+    }
+
+    return embedded_profile(binding.at("profile").get<std::string>())
+            .at("definition")
+            .at("platform")
+            .get<std::string>();
+}
+
 void clear_ui_observer_metadata(const std::filesystem::path &directory,
                                 const std::string &session) {
     for (const auto *name : {"ui-observer.json", "ui-observer-pending.json"}) {
@@ -367,18 +378,11 @@ Json UiObserver::connection(int timeout_ms, bool recover) {
         throw VoyemuError("LAUNCH_PIN", "guest observer DEX mismatch");
     }
 
-    const std::string command =
-            "CLASSPATH=" + android_shell_quote(guest_ + "/classes.dex") +
-            " exec app_process /system/bin com.voyemu.api.ObserverMain " + observer_id_ + " " +
-            auth_ +
-            // The API30 guest observer takes the platform of the profile that binds it.
-            (definition.contains("profile")
-                     ? " " + android_shell_quote(
-                                     embedded_profile(definition.at("profile").get<std::string>())
-                                             .at("definition")
-                                             .at("platform")
-                                             .get<std::string>())
-                     : "");
+    const auto platform = ui_observer_platform(definition);
+    const std::string command = "CLASSPATH=" + android_shell_quote(guest_ + "/classes.dex") +
+                                " exec app_process /system/bin com.voyemu.api.ObserverMain " +
+                                observer_id_ + " " + auth_ +
+                                (platform.empty() ? "" : " " + android_shell_quote(platform));
     // Retain the attempted guest lifetime even if it never reaches its first authenticated reply.
     write_private_json(
             directory_ / "ui-observer-pending.json",

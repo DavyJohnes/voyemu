@@ -7,6 +7,9 @@
 #include <optional>
 #include <thread>
 namespace voyemu {
+// The platform argument of the API30 observer: the declared platform of the bound profile, which
+// declares view observation; empty for the API28 observer, whose binding names no profile.
+std::string ui_observer_platform(const Json &binding);
 // Called only after the owner has verified observer shutdown.
 void clear_ui_observer_metadata(const std::filesystem::path &directory, const std::string &session);
 // Both the owned supervisor channel and the preparation harness feed the same observer protocol.

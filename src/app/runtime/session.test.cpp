@@ -8,6 +8,7 @@
 #include "passion_display_cache.hpp"
 #include "passion_presentation.hpp"
 #include "passion_wheel.hpp"
+#include "profile_catalog.hpp"
 #include "program_modes.hpp"
 #include "qinggan11_startup.hpp"
 #include "qnx_interguest_contract.hpp"
@@ -2174,6 +2175,22 @@ static void observer_metadata_after_exchanged_shutdown() {
     });
     assert(std::filesystem::exists(file));
     std::filesystem::remove_all(directory);
+}
+
+static void observer_platform_argument() {
+    assert(ui_observer_platform(Json{{"dex", "classes.dex"}, {"sha256", std::string(64, 'a')}})
+                   .empty());
+
+    for (const auto platform : {ProfilePlatform::qinggan11, ProfilePlatform::passion}) {
+        for (const auto &profile : embedded_profile_names(platform, ProfileBoard::sa8155)) {
+            assert(ui_observer_platform(Json{{"profile", profile}}) ==
+                   (platform == ProfilePlatform::passion ? "passion" : "qinggan11"));
+        }
+    }
+
+    rejects([] {
+        (void)ui_observer_platform(Json{{"profile", "local-profile-copy"}});
+    });
 }
 
 static void android_nonce_authority() {
@@ -5243,6 +5260,7 @@ int main(int argc, char **argv) try {
     owned_adb_route_contract();
     qnx_owned_ram_read_guards();
     android_nonce_authority();
+    observer_platform_argument();
     observer_metadata_after_exchanged_shutdown();
     owned_adbd_bootstrap_tests();
     boot_local_android_network_tests();

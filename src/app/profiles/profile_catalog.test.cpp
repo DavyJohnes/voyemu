@@ -771,6 +771,13 @@ int main(int argc, char **argv) {
 
             check(embedded_profile_gauge_observer(id) == qnx.value("gauge_observer", std::string{}),
                   "the catalog keeps the Gauge observer that profile-qnx.json declares");
+
+            if (qinggan11_wheel_provider_profile(id)) {
+                check(item.at("definition").at("components").contains("view-observation") &&
+                              !qinggan11_wheel_capability(item.at("definition")).is_null(),
+                      "a Free API30 profile installs the exact view observation bridge");
+            }
+
             const auto &definition = item.at("definition");
             const auto platform = profile_platform(definition);
             const auto board = profile_board(definition);
