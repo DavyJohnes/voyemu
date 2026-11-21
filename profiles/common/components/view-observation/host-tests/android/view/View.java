@@ -17,6 +17,7 @@ public class View {
     public boolean pressed, shown = true;
     public CharSequence description;
     public android.view.animation.Animation animation;
+    public boolean scrollsDown;
 
     public Handler getHandler() {
         return handler;
@@ -209,5 +210,13 @@ public class View {
 
     public int[] getDrawableState() {
         return drawableState;
+    }
+
+    public boolean canScrollHorizontally(int direction) {
+        return false;
+    }
+
+    public boolean canScrollVertically(int direction) {
+        return scrollsDown && direction > 0;
     }
 }

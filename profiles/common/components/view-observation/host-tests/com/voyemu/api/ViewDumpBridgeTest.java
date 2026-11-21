@@ -478,8 +478,32 @@ public final class ViewDumpBridgeTest {
             editor.editable = mode == 0;
             editor.key = mode == 1;
             editor.editor = mode == 2;
-            redacted(editor);
+            editor.label = "Москва";
+            editor.hint = "Город";
+            editor.selectionStart = 1;
+            editor.selectionEnd = 6;
+            String fields = dump(editor);
+            check(
+                    fields.contains("voyemu:editable=4,true ")
+                            && fields.contains("voyemu:sensitive=5,false ")
+                            && fields.contains("voyemu:text_status=9,available ")
+                            && fields.contains("text:mText=6,Москва ")
+                            && fields.contains("voyemu:hint=5,Город ")
+                            && fields.contains("voyemu:showing_hint=5,false ")
+                            && fields.contains("voyemu:selection_start=1,1 ")
+                            && fields.contains("voyemu:selection_end=1,6 "));
+            editor.label = "";
+            check(dump(editor).contains("voyemu:showing_hint=4,true "));
         }
+
+        TextView secret = new TextView();
+        secret.editable = true;
+        secret.inputType = 129;
+        secret.hint = "PRIVATE_VALUE";
+        secret.selectionStart = 2;
+        redacted(secret);
+        check(!dump(secret).contains("voyemu:hint") && !dump(secret).contains("voyemu:selection_"));
+        check(!dump(new TextView()).contains("voyemu:hint"));
 
         TextView custom = new TextView();
         custom.transformation = new TransformationMethod() {};
@@ -488,6 +512,13 @@ public final class ViewDumpBridgeTest {
         single.transformation = new SingleLineTransformationMethod();
         check(dump(single).contains("text:mText="));
         check(dump(new CompoundButton()).contains("isChecked()=4,true "));
+        check(
+                dump(new CompoundButton()).contains("voyemu:checkable=4,true ")
+                        && dump(new View()).contains("voyemu:checkable=5,false ")
+                        && dump(new View()).contains("voyemu:scrollable=5,false "));
+        View list = new View();
+        list.scrollsDown = true;
+        check(dump(list).contains("voyemu:scrollable=4,true "));
         check(!dump(new View()).contains("text:mText="));
         TextView failed = new TextView();
         failed.fail = true;

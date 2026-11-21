@@ -59,6 +59,20 @@ public class TextView extends View {
     public boolean editable, editor, key, fail;
     public TransformationMethod transformation;
     public CharSequence label = "Привет, 世界 😀\nNext";
+    public CharSequence hint;
+    public int selectionStart = -1, selectionEnd = -1;
+
+    public CharSequence getHint() {
+        return hint;
+    }
+
+    public int getSelectionStart() {
+        return selectionStart;
+    }
+
+    public int getSelectionEnd() {
+        return selectionEnd;
+    }
 
     public int getCurrentTextColor() {
         return 0xff123456;

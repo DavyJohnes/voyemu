@@ -18,6 +18,7 @@ import android.text.method.TransformationMethod;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.Animation;
+import android.widget.Checkable;
 import android.widget.CompoundButton;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
@@ -194,6 +195,7 @@ public final class ViewDumpBridge {
         }
 
         textLayout(result, text, sensitive);
+        editor(result, text, editable, sensitive);
 
         if (view instanceof ImageView) {
             image(result, (ImageView) view, budget);
@@ -221,7 +223,39 @@ public final class ViewDumpBridge {
         return result.toString();
     }
 
-    /** Returns password, editable and sensitive verdicts; a view without text has none. */
+    /**
+     * The hint, its display and the UTF-16 selection of an editor whose text is not sensitive;
+     * Accessibility reads the same TextView getters.
+     */
+    private static void editor(
+            StringBuilder result, TextView text, boolean editable, boolean sensitive) {
+        if (text == null || !editable || sensitive) {
+            return;
+        }
+
+        CharSequence hint = text.getHint(), value = text.getText();
+
+        if (hint != null && hint.length() > MAX_TEXT) {
+            throw new IllegalStateException("VIEW_BRIDGE_TEXT_LIMIT");
+        }
+
+        entry(result, "voyemu:hint", hint == null ? "" : hint.toString());
+        entry(
+                result,
+                "voyemu:showing_hint",
+                String.valueOf(
+                        (value == null || value.length() == 0)
+                                && hint != null
+                                && hint.length() > 0));
+        entry(result, "voyemu:selection_start", String.valueOf(text.getSelectionStart()));
+        entry(result, "voyemu:selection_end", String.valueOf(text.getSelectionEnd()));
+    }
+
+    /**
+     * Returns password, editable and sensitive verdicts; a view without text has none. Like
+     * Accessibility, editor text is sensitive only as a password or under an unknown
+     * transformation.
+     */
     private static boolean[] privacy(TextView text) {
         if (text == null) {
             return new boolean[] {false, false, false};
@@ -231,7 +265,7 @@ public final class ViewDumpBridge {
         boolean password =
                 passwordType(text.getInputType())
                         || transformation instanceof PasswordTransformationMethod;
-        // Disabled editors are still sensitive; do not use isTextEditable/isEnabled as proof.
+        // Disabled editors are still editors; do not use isTextEditable/isEnabled as proof.
         boolean editable =
                 text.getEditableText() != null
                         || text.getKeyListener() != null
@@ -242,7 +276,7 @@ public final class ViewDumpBridge {
                         || transform.equals("android.text.method.SingleLineTransformationMethod")
                         || transform.equals("android.text.method.AllCapsTransformationMethod");
 
-        return new boolean[] {password, editable, password || editable || !knownTransform};
+        return new boolean[] {password, editable, password || !knownTransform};
     }
 
     private static void resource(StringBuilder result, View view) {
@@ -325,6 +359,16 @@ public final class ViewDumpBridge {
         if (view instanceof CompoundButton) {
             entry(result, "isChecked()", String.valueOf(((CompoundButton) view).isChecked()));
         }
+
+        entry(result, "voyemu:checkable", String.valueOf(view instanceof Checkable));
+        entry(
+                result,
+                "voyemu:scrollable",
+                String.valueOf(
+                        view.canScrollHorizontally(-1)
+                                || view.canScrollHorizontally(1)
+                                || view.canScrollVertically(-1)
+                                || view.canScrollVertically(1)));
 
         entry(result, "voyemu:pressed", String.valueOf(view.isPressed()));
         entry(result, "voyemu:activated", String.valueOf(view.isActivated()));
