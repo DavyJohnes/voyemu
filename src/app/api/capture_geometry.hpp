@@ -1,4 +1,5 @@
 #pragma once
+#include "input_fence.hpp"
 #include "model.hpp"
 #include <stdexcept>
 namespace voyemu::api {
@@ -48,23 +49,18 @@ inline Json capture_geometry(const Json &request, const Json &observation) {
         blocked();
     }
 
+    // The secondary screen maps to the nonzero guest display that the observer verified.
     const auto guest_display = screen->at("display_id").get<std::int64_t>();
-    const bool interactive = screen->value("scope", std::string{}) == "api30_interactive";
 
-    if (interactive) {
-        if (screen->value("selection_coverage", std::string{}) != "interactive_windows_only" ||
-            guest_display < 0 || guest_display > INT32_MAX ||
-            (slot == 0 ? guest_display != 0 : guest_display == 0)) {
+    if (guest_display < 0 || guest_display > INT32_MAX ||
+        (slot == 0 ? guest_display != 0 : guest_display == 0)) {
+        blocked();
+    }
+
+    for (const auto &window : screen->at("windows")) {
+        if (!window.contains("display_id") || window.at("display_id") != guest_display) {
             blocked();
         }
-
-        for (const auto &window : screen->at("windows")) {
-            if (!window.contains("display_id") || window.at("display_id") != guest_display) {
-                blocked();
-            }
-        }
-    } else if (guest_display != slot) {
-        blocked();
     }
 
     const Json *node = nullptr;
@@ -141,9 +137,7 @@ inline Json capture_geometry(const Json &request, const Json &observation) {
             continue;
         }
 
-        if (!window->contains("layer") || !other.contains("layer") ||
-            !window->at("layer").is_number_integer() || !other.at("layer").is_number_integer() ||
-            other.at("layer").get<int>() >= window->at("layer").get<int>()) {
+        if (!known_below(other, *window)) {
             blocked();
         }
     }
@@ -185,12 +179,9 @@ inline Json capture_geometry(const Json &request, const Json &observation) {
                 {"target", target},
                 {"rect", bounds}};
 
-    if (interactive) {
-        result["selection_coverage"] = "interactive_windows_only";
-        result["display_mapping"] = {{"sdk_display_id", slot},
-                                     {"guest_display_id", guest_display},
-                                     {"basis", "verified_observer_logical_screen"}};
-    }
+    result["display_mapping"] = {{"sdk_display_id", slot},
+                                 {"guest_display_id", guest_display},
+                                 {"basis", "verified_observer_logical_screen"}};
 
     if (request.contains("expected")) {
         const auto &expected = request.at("expected");
@@ -244,11 +235,8 @@ inline void verify_capture_geometry(const Json &before, const Json &after) {
         }
     }
 
-    for (const char *key : {"selection_coverage", "display_mapping"}) {
-        if (before.value(key, Json()) != after.value(key, Json())) {
-            throw VoyemuError("TEST_CAPTURE_STALE",
-                              "ROI display mapping or coverage changed during capture");
-        }
+    if (before.value("display_mapping", Json()) != after.value("display_mapping", Json())) {
+        throw VoyemuError("TEST_CAPTURE_STALE", "ROI display mapping changed during capture");
     }
 }
 } // namespace voyemu::api

@@ -132,20 +132,9 @@ Json Api::dispatch_input(const std::string &op, const Json &request, Clock::time
         }
 
         if (op == "input.drag" || request.contains("expected") || request.contains("selector")) {
-            if (request.value("scope", std::string{}) == "interactive") {
-                throw VoyemuError(
-                        "TEST_UNSUPPORTED",
-                        "interactive windows do not verify full pointer coverage; use coordinate input without target fencing");
-            }
-
+            // The fence reads the same attached-window tree as session.ui, with the same IDs.
+            validate_ui_filter(request);
             auto read = request;
-
-            if (screen == "primary" && request.value("scope", std::string{}) != "all_attached") {
-                read.erase("scope");
-            } else {
-                read["scope"] = "all_attached";
-            }
-
             read.erase("selector");
             Json observation;
             try {

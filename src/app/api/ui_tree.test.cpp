@@ -28,8 +28,7 @@ int main(int argc, char **argv) try {
                       other_boot = "bbbbbbbb-1111-2222-3333-444444444444";
     unsigned controls = 0, dispatches = 0;
     bool changed_pid = false, changed_boot = false;
-    unsigned observer_api = 28, ui_reads = 0;
-    bool interactive_capability = true;
+    unsigned ui_reads = 0;
     Json last_ui;
     Json node = {{"id", "1"},
                  {"parent", nullptr},
@@ -78,7 +77,7 @@ int main(int argc, char **argv) try {
                       {"auth", auth},
                       {"boot_id", boot},
                       {"observer_pid", 777},
-                      {"api_level", observer_api}}}};
+                      {"api_level", 28}}}};
     };
     transports.control = [&](const auto &, const Json &operation, int) {
         ++controls;
@@ -103,19 +102,14 @@ int main(int argc, char **argv) try {
                         {"observer_pid", 777},
                         {"parallel_surfaces", true},
                         {"observer_epoch", "observer"},
-                        {"ui_scopes", interactive_capability
-                                              ? Json::array({"all_attached", "interactive"})
-                                              : Json::array({"all_attached"})}};
+                        {"ui_scopes", Json::array({"all_attached"})}};
         }
 
         assert(operation.at("op") == "ui");
         ++ui_reads;
         last_ui = operation;
-
-        if (operation.contains("scope")) {
-            assert(operation.at("scope") == Json({{"windows", "all_attached"}}) ||
-                   operation.at("scope") == Json({{"windows", "interactive"}}));
-        }
+        // Every read, of one screen or several, asks for the attached-window tree.
+        assert(operation.at("scope") == Json({{"windows", "all_attached"}}));
 
         const bool parallel = operation.value("parallel_surfaces", false);
         Json surfaces = Json::array();
@@ -180,9 +174,10 @@ int main(int argc, char **argv) try {
     const auto single_result = api.call(single).at("result");
     assert(single_result.at("status") == "ready" && single_result.at("complete") == true &&
            single_result.at("atomic_ui_state") == false);
-    // One primary screen without scope or selector keeps the observer's own source, which is
-    // Accessibility; scope all_attached selects the attached-window read of the pair.
-    assert(!last_ui.contains("scope") && !last_ui.contains("parallel_surfaces"));
+    // One primary screen reads the attached-window tree like the pair, without the parallel read;
+    // the explicit all_attached scope selects the same read.
+    assert(last_ui.at("scope") == Json({{"windows", "all_attached"}}) &&
+           !last_ui.contains("parallel_surfaces"));
     {
         auto attached_single = single;
         attached_single["scope"] = "all_attached";
@@ -242,21 +237,27 @@ int main(int argc, char **argv) try {
     targeted["selector"] = {{"resource_id", "example:id/switch"}, {"package", "example"}};
     primary["nodes"][0]["package"] = "example";
     primary["nodes"][0]["parent"] = nullptr;
+    primary["nodes"][0]["matched"] = true;
     primary["matched_count"] = 1;
-    primary["selection"] = "resource_id";
+    primary["selection"] = "resource_id_with_tree_context";
     auto selected = api.call(targeted);
     assert(selected.at("ok") == true &&
            selected.at("result").at("multimedia")[0].at("selector") == targeted.at("selector") &&
-           !last_ui.contains("parallel_surfaces"));
+           !last_ui.contains("parallel_surfaces") &&
+           last_ui.at("selector") == targeted.at("selector"));
     primary["nodes"] = Json::array();
     primary["matched_count"] = 0;
     assert(api.call(targeted).at("result").at("multimedia")[0].at("nodes").empty());
     primary["nodes"] = Json::array({node});
     primary["nodes"][0]["package"] = "example";
+    primary["nodes"][0]["matched"] = true;
     primary["matched_count"] = 1;
     primary["nodes"][0]["resource_id"] = "example:id/unrelated";
     assert(media_error(api.call(targeted)).at("code") == "TREE_PROTOCOL");
     primary["nodes"][0]["resource_id"] = "example:id/switch";
+    // The former Accessibility selection without tree context is no longer an observation form.
+    primary["selection"] = "resource_id";
+    assert(media_error(api.call(targeted)).at("code") == "TREE_PROTOCOL");
     primary.erase("matched_count");
     primary.erase("selection");
     primary["nodes"][0] = node;
@@ -321,44 +322,116 @@ int main(int argc, char **argv) try {
                !dynamic.at("result").at("multimedia")[1].contains("surface"));
         secondary = saved;
     }
-    {
-        auto interactive = request;
-        interactive["scope"] = "interactive";
-        assert(media_error(api.call(interactive)).at("code") == "TEST_UNSUPPORTED");
-        observer_api = 30;
-        interactive_capability = false;
-        const auto before_reads = ui_reads;
-        assert(media_error(api.call(interactive)).at("code") == "TEST_UNSUPPORTED" &&
-               ui_reads == before_reads);
-        interactive_capability = true;
-        const auto saved_primary = primary, saved_secondary = secondary;
-        primary["scope"] = "api30_interactive";
-        primary["selection_coverage"] = "interactive_windows_only";
-        primary["windows"][0]["display_id"] = 0;
-        secondary = primary;
-        secondary["surface"] = "media_secondary";
-        secondary["display_id"] = 7;
-        secondary["windows"][0]["display_id"] = 7;
-        const auto both = api.call(interactive);
-        assert(both.at("ok") == true && both.at("result").at("multimedia").size() == 2 &&
-               last_ui.at("scope").at("windows") == "interactive");
-        assert(both.at("result").at("multimedia")[1].at("display_id") == 7 &&
-               both.at("result").at("multimedia")[1].at("scope") == "api30_interactive");
-        secondary["windows"][0]["display_id"] = 0;
-        assert(media_error(api.call(interactive)).at("code") == "TREE_PROTOCOL");
-        secondary["windows"][0]["display_id"] = 7;
-        secondary["scope"] = "all_attached";
-        assert(media_error(api.call(interactive)).at("code") == "TREE_PROTOCOL");
-        secondary["scope"] = "api30_interactive";
-        secondary.erase("selection_coverage");
-        assert(media_error(api.call(interactive)).at("code") == "TREE_PROTOCOL");
-        primary = saved_primary;
-        secondary = saved_secondary;
-        observer_api = 28;
+
+    // all_attached is the only UI scope; the former interactive Accessibility scope is rejected
+    // before any guest read.
+    for (const auto *scope : {"interactive", "interactive_extra"}) {
         auto invalid = request;
-        invalid["scope"] = "interactive_extra";
+        invalid["scope"] = scope;
         const auto before = controls;
-        assert(api.call(invalid).at("error").at("code") == "TEST_ARGUMENT" && controls == before);
+        const auto before_reads = ui_reads;
+        assert(api.call(invalid).at("error").at("code") == "TEST_ARGUMENT" && controls == before &&
+               ui_reads == before_reads);
+    }
+
+    {
+        // One primary screen returns the attached-window tree with its bridge fields, editor
+        // fields included, and its node and window IDs fence a later tap.
+        const auto saved = primary;
+        const auto ownership = random_token();
+        write_private_json(directory / "automation-owner.json",
+                           {{"schema", 1}, {"session_id", id}, {"ownership_id", ownership}});
+        const auto attached_window = [](const char *window_id, int type, int order) {
+            return Json{{"id", window_id},
+                        {"type", type},
+                        {"title", "Navigation"},
+                        {"package", "example"},
+                        {"display_id", 0},
+                        {"layer", nullptr},
+                        {"bounds", {0, 0, 1920, 720}},
+                        {"frame", {0, 0, 1920, 720}},
+                        {"wm_order", order},
+                        {"wm_order_verified", true},
+                        {"read_complete", true}};
+        };
+        auto field = node;
+        field.update({{"id", "4ebc658:android.widget.EditText@1a"},
+                      {"window_id", "4ebc658"},
+                      {"package", "example"},
+                      {"resource_id", "example:id/city"},
+                      {"class", "android.widget.EditText"},
+                      {"text", "Moscow"},
+                      {"bridge_version", 1},
+                      {"text_style", {{"current_text_color_argb", 4279383126u}}},
+                      {"editor_status", "available"},
+                      {"hint", "City"},
+                      {"showing_hint", false},
+                      {"selection_start", 1},
+                      {"selection_end", 6},
+                      {"selection_status", "available"},
+                      {"selection_unit", "utf16"},
+                      {"privacy",
+                       {{"sensitive", false},
+                        {"editable", true},
+                        {"password", false},
+                        {"input_type", 1}}},
+                      {"actionable", false}});
+        primary.update({{"scope", "all_attached"},
+                        {"width", 1920},
+                        {"height", 720},
+                        {"source", "api28_viewserver_dump_wm_text_v1"},
+                        {"windows", Json::array({attached_window("4ebc658", 1, 2),
+                                                 attached_window("5dedd92", 2013, 9)})},
+                        {"nodes", Json::array({field})}});
+        primary["windows"][1]["view_hierarchy"] = "none";
+        auto read = request;
+        read["screens"] = {"primary"};
+        const auto observed = api.call(read).at("result");
+        const auto &slot = observed.at("multimedia")[0];
+        const auto &editor = slot.at("nodes")[0];
+        assert(observed.at("status") == "ready" && slot.at("scope") == "all_attached" &&
+               slot.at("observer_source") == "api28_viewserver_dump_wm_text_v1");
+        assert(editor.at("bridge_version") == 1 && editor.at("text") == "Moscow" &&
+               editor.at("text_style").at("current_text_color_argb") == 4279383126u &&
+               editor.at("editor_status") == "available" && editor.at("hint") == "City" &&
+               editor.at("selection_start") == 1 && editor.at("selection_end") == 6 &&
+               editor.at("selection_unit") == "utf16" &&
+               editor.at("privacy").at("editable") == true);
+        auto tap = request;
+        tap["op"] = "input.tap";
+        tap.erase("screens");
+        tap["session"]["ownership_id"] = ownership;
+        tap["screen"] = "primary";
+        tap["x"] = 30;
+        tap["y"] = 40;
+        Json window, target;
+
+        for (const char *key : {"id", "type", "layer", "bounds", "title", "package"}) {
+            window[key] = slot.at("windows")[0].at(key);
+        }
+
+        for (const char *key :
+             {"window_id", "resource_id", "package", "class", "bounds", "clipped_bounds"}) {
+            target[key] = editor.at(key);
+        }
+
+        tap["expected"] = {{"boot_id", boot},
+                           {"source_instance", "observer"},
+                           {"revision", slot.at("revision")},
+                           {"window", window},
+                           {"target", target}};
+        const auto before = dispatches;
+        const auto accepted = api.call(tap);
+        assert(accepted.at("ok") == true && dispatches == before + 1 &&
+               last_ui.at("scope") == Json({{"windows", "all_attached"}}) &&
+               last_ui.at("surfaces") == Json({"media_primary"}));
+        assert(accepted.at("result").at("pre_dispatch_fenced") == true &&
+               accepted.at("result").at("fence_scope") == "before_first_dispatch");
+        // A window listed above the target covers the tap point and blocks the fenced tap.
+        primary["windows"].push_back(attached_window("aa11bb2", 2002, 0));
+        tap["request_id"] = random_token();
+        assert(api.call(tap).at("ok") == false && dispatches == before + 1);
+        primary = saved;
     }
     {
         auto read = request;

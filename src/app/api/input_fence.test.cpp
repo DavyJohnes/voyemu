@@ -266,6 +266,32 @@ int main() try {
         rejects(request, o);
     }
     {
+        // Attached windows have no layer: the verified WindowManager order of one display, which
+        // lists windows from the top, places a covering window below or above the target.
+        auto o = observation;
+        auto &windows = o["screens"][0]["windows"];
+        windows[0].update({{"layer", nullptr},
+                           {"display_id", 0},
+                           {"wm_order", 3},
+                           {"wm_order_verified", true}});
+        auto wallpaper = windows[0];
+        wallpaper["id"] = 2;
+        wallpaper["type"] = 2013;
+        wallpaper["wm_order"] = 9;
+        windows.push_back(wallpaper);
+        assert(fenced_point(request, o)["x"] == 60);
+        windows[1]["wm_order"] = 1;
+        rejects(request, o);
+        windows[1]["wm_order"] = 9;
+        windows[1]["wm_order_verified"] = false;
+        rejects(request, o);
+        windows[1]["wm_order_verified"] = true;
+        windows[1]["display_id"] = 1;
+        rejects(request, o);
+        windows[1].erase("display_id");
+        rejects(request, o);
+    }
+    {
         auto o = observation;
         auto extra = window;
         extra["id"] = 2;

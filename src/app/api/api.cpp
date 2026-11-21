@@ -511,8 +511,7 @@ media::GuestDisplay android_screen(const std::vector<Screen> &screens, std::stri
 }
 
 void validate_ui_filter(const Json &request) {
-    if (request.contains("scope") && request.at("scope") != "all_attached" &&
-        request.at("scope") != "interactive") {
+    if (request.contains("scope") && request.at("scope") != "all_attached") {
         throw VoyemuError("TEST_ARGUMENT", "unsupported UI scope");
     }
 

@@ -907,7 +907,7 @@ int main(int argc, char **argv) try {
                                       {"connection", connection}});
         unsigned ui_reads = 0, hellos = 0;
         bool continuous = false, wrong_boot = false, slow_read = false;
-        std::string reason = "stale_child";
+        std::string reason = "window_changed";
         api::Transports retries = transport;
         auto retries_guest = std::make_shared<api::ScriptedGuestAndroid>();
         retries.android = retries_guest;
@@ -953,8 +953,7 @@ int main(int argc, char **argv) try {
             return retry_api.call(value).at("result").at("multimedia")[0];
         };
 
-        for (const auto *transient : {"stale_child", "stale_node", "window_changed",
-                                      "node_window_changed", "snapshot_busy"}) {
+        for (const auto *transient : {"window_changed", "snapshot_busy"}) {
             reason = transient;
             ui_reads = hellos = 0;
             auto response = query(500);
@@ -968,13 +967,13 @@ int main(int argc, char **argv) try {
         auto unknown = query(500);
         assert(unknown.at("error").at("code") == "TREE_REJECTED" && ui_reads == 1 && hellos == 0);
         ui_reads = hellos = 0;
-        reason = "application_window_unverified";
+        reason = "secondary_display_ambiguous";
         auto omitted = query(500);
         assert(omitted.at("error").at("code") == "TREE_REJECTED" && ui_reads == 1 && hellos == 0);
         assert(omitted.at("error").at("message").get<std::string>().find(
-                       "reason=application_window_unverified") != std::string::npos);
+                       "reason=secondary_display_ambiguous") != std::string::npos);
         ui_reads = hellos = 0;
-        reason = "stale_child";
+        reason = "window_changed";
         wrong_boot = true;
         auto stale = query(500);
         assert(stale.at("error").at("code") == "TREE_STALE" && ui_reads == 1);
@@ -1282,11 +1281,12 @@ int main(int argc, char **argv) try {
     {
         auto fenced = request("input.tap");
         fenced["screen"] = "secondary";
+        // Every UI read uses the attached windows; the former interactive scope is rejected.
         fenced["scope"] = "interactive";
         fenced["selector"] = {{"resource_id", "example:id/button"}};
         const auto before = input_calls;
         const auto response = api.call(fenced);
-        assert(response.at("error").at("code") == "TEST_UNSUPPORTED" && input_calls == before);
+        assert(response.at("error").at("code") == "TEST_ARGUMENT" && input_calls == before);
     }
     {
         // Regression: the forced all_attached pre-dispatch read for secondary coordinate
@@ -2606,18 +2606,17 @@ int main(int argc, char **argv) try {
                 return Json{{"ok", true},
                             {"boot_id", boot},
                             {"observer_pid", 777},
-                            {"ui_scopes", Json::array({"all_attached", "interactive"})}};
+                            {"ui_scopes", Json::array({"all_attached"})}};
             }
 
             ++reads;
-            assert(operation.at("scope").at("windows") == "interactive");
+            assert(operation.at("scope").at("windows") == "all_attached");
 
             return Json{{"schema", 1}, {"ok", false}, {"reason", "deadline"}};
         };
         api::Api roi_api(root, "unused-cli", roi_transport);
         auto roi = request("session.screenshot");
         roi["screen"] = "secondary";
-        roi["scope"] = "interactive";
         roi["selector"] = {{"resource_id", "example:id/switch"}};
         roi["artifact_dir"] = (root / ".local/build/tmp/roi-forwarding").string();
         assert(roi_api.call(roi).at("error").at("code") == "TREE_TIMEOUT_UNKNOWN" && reads == 1);

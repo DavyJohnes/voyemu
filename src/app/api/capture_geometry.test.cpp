@@ -7,9 +7,13 @@ using namespace voyemu::api;
 
 int main() try {
     const Json b = {{"x", 10}, {"y", 20}, {"width", 100}, {"height", 40}};
-    Json window = {
-            {"id", 1},   {"type", 1}, {"bounds", b}, {"title", "Settings"}, {"package", "settings"},
-            {"layer", 2}};
+    Json window = {{"id", 1},
+                   {"type", 1},
+                   {"bounds", b},
+                   {"title", "Settings"},
+                   {"package", "settings"},
+                   {"layer", 2},
+                   {"display_id", 0}};
     Json node = {{"window_id", 1},        {"resource_id", "settings:id/label"},
                  {"package", "settings"}, {"class", "TextView"},
                  {"bounds", b},           {"clipped_bounds", b},
@@ -29,17 +33,9 @@ int main() try {
                                                   {"display_id", 0},
                                                   {"windows", Json::array({window})},
                                                   {"nodes", Json::array({node})}}})}};
-    {
-        auto o = observation;
-        o["screens"][0]["scope"] = "api30_interactive";
-        o["screens"][0]["selection_coverage"] = "interactive_windows_only";
-        o["screens"][0]["windows"][0]["display_id"] = 0;
-        const auto result = capture_geometry(request, o);
-        assert(result.at("selection_coverage") == "interactive_windows_only");
-    }
     const auto geometry = capture_geometry(request, observation);
 
-    assert(geometry.at("rect") == b);
+    assert(geometry.at("rect") == b && geometry.at("display_mapping").at("guest_display_id") == 0);
     {
         auto r = request;
         auto o = observation;
@@ -48,8 +44,6 @@ int main() try {
         screen["screen"] = "secondary";
         screen["sdk_display_id"] = 1;
         screen["display_id"] = 7;
-        screen["scope"] = "api30_interactive";
-        screen["selection_coverage"] = "interactive_windows_only";
         screen["windows"][0]["display_id"] = 7;
         const auto dynamic = capture_geometry(r, o);
         assert(dynamic.at("rect") == b &&
@@ -65,12 +59,6 @@ int main() try {
 
             assert(rejected);
         };
-
-        for (const char *key : {"scope", "selection_coverage"}) {
-            auto bad = o;
-            bad["screens"][0].erase(key);
-            rejects_dynamic(bad);
-        }
 
         {
             auto bad = o;
@@ -104,11 +92,11 @@ int main() try {
         }
 
         assert(stale);
-        auto coverage = dynamic;
-        coverage.erase("selection_coverage");
+        auto unmapped = dynamic;
+        unmapped.erase("display_mapping");
         stale = false;
         try {
-            verify_capture_geometry(dynamic, coverage);
+            verify_capture_geometry(dynamic, unmapped);
         } catch (const std::exception &) {
             stale = true;
         }
@@ -169,6 +157,18 @@ int main() try {
         assert(capture_geometry(request, o).at("rect") == b);
         o["screens"][0]["windows"][1].erase("layer");
         rejects(request, o);
+
+        // Attached windows without layers compare by the verified WindowManager order.
+        for (auto &candidate : o["screens"][0]["windows"]) {
+            candidate["layer"] = nullptr;
+            candidate["wm_order_verified"] = true;
+        }
+
+        o["screens"][0]["windows"][0]["wm_order"] = 2;
+        o["screens"][0]["windows"][1]["wm_order"] = 5;
+        assert(capture_geometry(request, o).at("rect") == b);
+        o["screens"][0]["windows"][1]["wm_order"] = 1;
+        rejects(request, o);
     }
     {
         auto r = request;
@@ -209,6 +209,7 @@ int main() try {
         o["screens"][0]["screen"] = "secondary";
         o["screens"][0]["sdk_display_id"] = 1;
         o["screens"][0]["display_id"] = 1;
+        o["screens"][0]["windows"][0]["display_id"] = 1;
         assert(capture_geometry(r, o).at("rect") == b);
         o["screens"][0]["status"] = "unsupported";
         rejects(r, o);

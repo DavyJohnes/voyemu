@@ -64,6 +64,24 @@ inline Json fence_window(const Json &window) {
     return result;
 }
 
+// Whether the other window is known to lie below the window: by integer layers, or by the verified
+// WindowManager order of one display, which lists windows from the top.
+inline bool known_below(const Json &other, const Json &window) {
+    const auto integer = [](const Json &value, const char *key) {
+        return value.contains(key) && value.at(key).is_number_integer();
+    };
+
+    if (integer(other, "layer") && integer(window, "layer")) {
+        return other.at("layer").get<std::int64_t>() < window.at("layer").get<std::int64_t>();
+    }
+
+    return integer(other, "wm_order") && integer(window, "wm_order") &&
+           other.value("wm_order_verified", false) && window.value("wm_order_verified", false) &&
+           integer(other, "display_id") &&
+           other.at("display_id") == window.value("display_id", Json()) &&
+           other.at("wm_order").get<std::int64_t>() > window.at("wm_order").get<std::int64_t>();
+}
+
 enum class InputIntent {
     Target,
     Gesture
@@ -531,10 +549,7 @@ inline Json fenced_point(const Json &request, const Json &observation,
                 continue;
             }
 
-            if (!other.contains("layer") || !matched_window->contains("layer") ||
-                !other.at("layer").is_number_integer() ||
-                !matched_window->at("layer").is_number_integer() ||
-                other.at("layer").get<int>() >= matched_window->at("layer").get<int>()) {
+            if (!known_below(other, *matched_window)) {
                 blocked();
             }
         }

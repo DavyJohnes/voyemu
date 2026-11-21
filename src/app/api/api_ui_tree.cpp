@@ -343,17 +343,11 @@ Json Api::tree(const Json &request, Clock::time_point deadline, bool parallel) {
     };
 
     for (;;) {
-        Json observation = {
-                {"op", "ui"}, {"surfaces", surfaces}, {"timeout_ms", retry_remaining()}};
-
-        if (request.contains("scope")) {
-            if (request.at("scope") == "interactive" && connection.value("api_level", 0) != 30) {
-                throw VoyemuError("TEST_UNSUPPORTED",
-                                  "interactive UI scope requires Android API30");
-            }
-
-            observation["scope"] = {{"windows", request.at("scope")}};
-        }
+        // Every read, one screen or several, uses the attached-window tree.
+        Json observation = {{"op", "ui"},
+                            {"surfaces", surfaces},
+                            {"scope", {{"windows", "all_attached"}}},
+                            {"timeout_ms", retry_remaining()}};
 
         if (!selector.is_null()) {
             observation["selector"] = selector;
@@ -386,27 +380,7 @@ Json Api::tree(const Json &request, Clock::time_point deadline, bool parallel) {
                 }
 
                 observation["parallel_surfaces"] = true;
-                observation["scope"] = {{"windows", "all_attached"}};
                 observation["timeout_ms"] = retry_remaining();
-            }
-
-            if (request.value("scope", std::string{}) == "interactive") {
-                const auto capabilities = exchange({{"op", "hello"}}, retry_remaining());
-
-                if (!capabilities.value("ok", false) ||
-                    capabilities.at("boot_id") != connection.at("boot_id") ||
-                    capabilities.at("observer_pid") != connection.at("observer_pid")) {
-                    throw VoyemuError("TREE_STALE",
-                                      "interactive observer lifetime changed before read");
-                }
-
-                const auto scopes = capabilities.value("ui_scopes", Json());
-
-                if (!scopes.is_array() || scopes.size() > 4 ||
-                    std::find(scopes.begin(), scopes.end(), Json("interactive")) == scopes.end()) {
-                    throw VoyemuError("TEST_UNSUPPORTED",
-                                      "running observer predates interactive UI scope");
-                }
             }
 
             result = exchange(observation, retry_remaining());
@@ -424,9 +398,7 @@ Json Api::tree(const Json &request, Clock::time_point deadline, bool parallel) {
                 const auto reason = result.contains("reason") && result.at("reason").is_string()
                                             ? result.at("reason").get<std::string>()
                                             : std::string{};
-                const std::set<std::string> transient = {"stale_child", "stale_node",
-                                                         "window_changed", "node_window_changed",
-                                                         "snapshot_busy"};
+                const std::set<std::string> transient = {"window_changed", "snapshot_busy"};
 
                 if (transient.contains(reason)) {
                     last_rejection = reason;
@@ -465,21 +437,16 @@ Json Api::tree(const Json &request, Clock::time_point deadline, bool parallel) {
                     }
 
                     const std::set<std::string> reasons = {"accessibility_service",
-                                                           "application_window_unverified",
                                                            "boot_changed",
                                                            "boot_identity",
-                                                           "child_limit",
                                                            "cursor_bounds",
                                                            "deadline",
                                                            "display_changed",
                                                            "display_unavailable",
                                                            "duplicate_surface",
-                                                           "empty_tree_unverified",
                                                            "event_reader_limit",
                                                            "incomplete_request",
-                                                           "interactive_scope_unsupported",
                                                            "node_limit",
-                                                           "node_window_changed",
                                                            "observer_unavailable",
                                                            "output_limit",
                                                            "owned_api28_observer_required",
@@ -487,26 +454,20 @@ Json Api::tree(const Json &request, Clock::time_point deadline, bool parallel) {
                                                            "request_limit",
                                                            "request_owner",
                                                            "secondary_display_ambiguous",
-                                                           "selector_changed",
                                                            "selector_key",
-                                                           "selector_limit",
                                                            "selector_package",
                                                            "selector_resource",
-                                                           "selector_unavailable",
                                                            "snapshot_busy",
                                                            "source_restart",
-                                                           "stale_child",
-                                                           "stale_match",
-                                                           "stale_node",
                                                            "subscription_cancelled",
                                                            "subscription_expired",
                                                            "subscription_limit",
                                                            "surface_count",
                                                            "timeout_bounds",
                                                            "unsupported_operation",
+                                                           "unsupported_scope",
                                                            "unsupported_surface",
                                                            "window_changed",
-                                                           "window_display_conflict",
                                                            "window_limit",
                                                            "wm_display_conflict"};
                     const std::set<std::string> types = {"ClassNotFoundException",
@@ -651,25 +612,6 @@ Json Api::tree(const Json &request, Clock::time_point deadline, bool parallel) {
             surface["completed_uptime_ms"] = std::to_string(finished);
         }
 
-        if (request.value("scope", std::string{}) == "interactive") {
-            if (surface.value("scope", std::string{}) != "api30_interactive" ||
-                surface.value("selection_coverage", std::string{}) != "interactive_windows_only") {
-                throw VoyemuError("TREE_PROTOCOL", "interactive UI scope provenance missing");
-            }
-
-            if (!surface.contains("windows") || !surface.at("windows").is_array()) {
-                throw VoyemuError("TREE_PROTOCOL", "interactive window identities missing");
-            }
-
-            for (const auto &window : surface.at("windows")) {
-                if (!window.contains("display_id") ||
-                    window.at("display_id") != surface.at("display_id")) {
-                    throw VoyemuError("TREE_PROTOCOL",
-                                      "interactive window belongs to another display");
-                }
-            }
-        }
-
         surface["screen"] = observed_screens[slot];
         surface["sdk_display_id"] = slot;
         surface.erase("surface");
@@ -736,13 +678,9 @@ Json Api::tree(const Json &request, Clock::time_point deadline, bool parallel) {
             }
         }
 
-        const bool context_selection = surface.value("selection", std::string{}) ==
-                                       "resource_id_with_tree_context";
-
         if (!selector.is_null() &&
-            ((surface.value("selection", std::string{}) != "resource_id" && !context_selection) ||
-             surface.value("matched_count", 12001u) > 64 ||
-             (!context_selection && surface.at("matched_count") != surface.at("nodes").size()))) {
+            (surface.value("selection", std::string{}) != "resource_id_with_tree_context" ||
+             surface.value("matched_count", 12001u) > 64)) {
             throw VoyemuError("TREE_PROTOCOL", "bounded resource selection required");
         }
 
@@ -755,8 +693,7 @@ Json Api::tree(const Json &request, Clock::time_point deadline, bool parallel) {
                 throw VoyemuError("TREE_PROTOCOL", "node labelled with another screen");
             }
 
-            const bool selected = !selector.is_null() &&
-                                  (!context_selection || node.value("matched", false));
+            const bool selected = !selector.is_null() && node.value("matched", false);
 
             if (selected) {
                 ++matched;
@@ -766,9 +703,7 @@ Json Api::tree(const Json &request, Clock::time_point deadline, bool parallel) {
                                      selector.at("resource_id").get<std::string>() ||
                              (selector.contains("package") &&
                               node.value("package", std::string{}) !=
-                                      selector.at("package").get<std::string>()) ||
-                             (!context_selection &&
-                              (!node.contains("parent") || !node.at("parent").is_null())))) {
+                                      selector.at("package").get<std::string>()))) {
                 throw VoyemuError("TREE_PROTOCOL", "selector returned unrelated node");
             }
 
@@ -1011,8 +946,7 @@ Json Api::session_ui(const Json &request, Clock::time_point deadline) {
 
         // The parallel read covers exactly the two multimedia screens.
         const bool parallel = want_primary && want_secondary && !want_rear &&
-                              !request.contains("selector") &&
-                              request.value("scope", std::string{}) != "interactive";
+                              !request.contains("selector");
         android = read([&] {
             return tree(media_request, deadline, parallel);
         });

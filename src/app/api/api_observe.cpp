@@ -922,15 +922,6 @@ Json Api::capture(const Json &request) {
         read.erase("expected");
         read.erase("rect");
         read["timeout_ms"] = remaining();
-
-        if (request.value("scope", std::string{}) != "interactive") {
-            if (screens.at(0) == "primary") {
-                read.erase("scope");
-            } else {
-                read["scope"] = "all_attached";
-            }
-        }
-
         auto geometry_request = request;
         geometry_request["screens"] = screens;
 
