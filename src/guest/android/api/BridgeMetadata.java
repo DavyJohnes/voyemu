@@ -55,6 +55,99 @@ final class BridgeMetadata {
         return text == null ? "" : Geometry.text(text, false);
     }
 
+    /** Whether the node text is not redacted: allowed text, or a known view without text. */
+    private static boolean textShown(ViewDump.Node node) {
+        return textAllowed(node)
+                || (privacyKnown(node)
+                        && "none".equals(ViewProperties.value(node, "voyemu:text_status")));
+    }
+
+    /** The content description, empty unless the bridge read it and the node text is shown. */
+    static String description(ViewDump.Node node) {
+        String value = ViewProperties.value(node, "voyemu:content_description");
+
+        if (!"available".equals(descriptionStatus(node)) || value == null) {
+            return "";
+        }
+
+        // Bridge framing escapes LF/CR like text: preserve wire text.
+        return Geometry.text(value, false);
+    }
+
+    /** available, none, overflow, redacted, or unknown without a bridge read. */
+    static String descriptionStatus(ViewDump.Node node) {
+        String status = ViewProperties.value(node, "voyemu:description_status");
+
+        if (!present(node)
+                || !java.util.Arrays.asList("available", "none", "overflow", "redacted")
+                        .contains(status)) {
+            return "unknown";
+        }
+
+        return "available".equals(status) && !textShown(node) ? "redacted" : status;
+    }
+
+    /**
+     * The pressed, activated, hovered and effective shown states, transient state, elevation,
+     * translation Z and view animation of a bridge node; each is null when unknown.
+     */
+    static Map<String, Object> states(ViewDump.Node node) {
+        Map<String, Object> output = new LinkedHashMap<>();
+        boolean bridge = present(node);
+
+        for (String name :
+                new String[] {"pressed", "activated", "hovered", "shown", "transient_state"}) {
+            output.put(name, bridge ? ViewProperties.bool(node, "voyemu:" + name) : null);
+        }
+
+        for (String name : new String[] {"elevation", "translation_z"}) {
+            output.put(name, bridge ? ViewProperties.number(node, "voyemu:" + name) : null);
+        }
+
+        String animation = ViewProperties.value(node, "voyemu:animation");
+        output.put(
+                "animation",
+                bridge && java.util.Arrays.asList("none", "running", "idle").contains(animation)
+                        ? animation
+                        : null);
+
+        return output;
+    }
+
+    /** ProgressBar progress, min, max and indeterminate; empty for other views. */
+    static Map<String, Object> progress(ViewDump.Node node) {
+        Map<String, Object> output = new LinkedHashMap<>();
+        Boolean indeterminate = ViewProperties.bool(node, "voyemu:progress_indeterminate");
+
+        if (!present(node) || ViewProperties.value(node, "voyemu:progress_indeterminate") == null) {
+            return output;
+        }
+
+        Integer progress = ViewProperties.integer(node, "voyemu:progress"),
+                min = ViewProperties.integer(node, "voyemu:progress_min"),
+                max = ViewProperties.integer(node, "voyemu:progress_max");
+
+        if (indeterminate == null
+                || progress == null
+                || min == null
+                || max == null
+                || min > max
+                || progress < min
+                || progress > max) {
+            output.put("status", "unavailable");
+
+            return output;
+        }
+
+        output.put("status", "available");
+        output.put("indeterminate", indeterminate);
+        output.put("progress", progress);
+        output.put("min", min);
+        output.put("max", max);
+
+        return output;
+    }
+
     static String resourceId(ViewDump.Node node) {
         if (!present(node)) {
             return null;

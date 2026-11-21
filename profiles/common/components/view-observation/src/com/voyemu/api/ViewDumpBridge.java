@@ -17,8 +17,10 @@ import android.text.method.PasswordTransformationMethod;
 import android.text.method.TransformationMethod;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.Animation;
 import android.widget.CompoundButton;
 import android.widget.ImageView;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import java.io.BufferedWriter;
@@ -35,6 +37,7 @@ import java.util.concurrent.TimeUnit;
 /** Read-only replacement for API28 ViewDebug's three-argument property writer. */
 public final class ViewDumpBridge {
     private static final int MAX_TEXT = 4096;
+    private static final int MAX_DESCRIPTION = 1024;
     private static final int MAX_SAMPLE = 16384;
     private static final int MAX_STATES = 64;
     private static final int MAX_NESTING = 8;
@@ -178,6 +181,7 @@ public final class ViewDumpBridge {
         resource(result, view);
         geometry(result, view);
         drawing(result, view);
+        description(result, view, sensitive);
 
         if (text != null) {
             entry(
@@ -320,6 +324,49 @@ public final class ViewDumpBridge {
 
         if (view instanceof CompoundButton) {
             entry(result, "isChecked()", String.valueOf(((CompoundButton) view).isChecked()));
+        }
+
+        entry(result, "voyemu:pressed", String.valueOf(view.isPressed()));
+        entry(result, "voyemu:activated", String.valueOf(view.isActivated()));
+        entry(result, "voyemu:hovered", String.valueOf(view.isHovered()));
+        entry(result, "voyemu:shown", String.valueOf(view.isShown()));
+        entry(result, "voyemu:elevation", finite(view.getElevation()));
+        entry(result, "voyemu:translation_z", finite(view.getTranslationZ()));
+        entry(result, "voyemu:transient_state", String.valueOf(view.hasTransientState()));
+        Animation animation = view.getAnimation();
+        entry(
+                result,
+                "voyemu:animation",
+                animation == null
+                        ? "none"
+                        : animation.hasStarted() && !animation.hasEnded() ? "running" : "idle");
+
+        if (view instanceof ProgressBar) {
+            ProgressBar bar = (ProgressBar) view;
+            entry(result, "voyemu:progress_indeterminate", String.valueOf(bar.isIndeterminate()));
+            entry(result, "voyemu:progress", String.valueOf(bar.getProgress()));
+            entry(result, "voyemu:progress_min", String.valueOf(bar.getMin()));
+            entry(result, "voyemu:progress_max", String.valueOf(bar.getMax()));
+        }
+    }
+
+    /** The content description of a view without sensitive text, within its own bound. */
+    private static void description(StringBuilder result, View view, boolean sensitive) {
+        if (sensitive) {
+            entry(result, "voyemu:description_status", "redacted");
+
+            return;
+        }
+
+        CharSequence description = view.getContentDescription();
+
+        if (description == null) {
+            entry(result, "voyemu:description_status", "none");
+        } else if (description.length() > MAX_DESCRIPTION) {
+            entry(result, "voyemu:description_status", "overflow");
+        } else {
+            entry(result, "voyemu:description_status", "available");
+            entry(result, "voyemu:content_description", description.toString());
         }
     }
 

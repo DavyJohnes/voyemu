@@ -82,7 +82,8 @@ final class AttachedJson {
                 .put("package", window.ownerPackage == null ? JSONObject.NULL : window.ownerPackage)
                 .put("package_provenance", "windowmanager_owner_package")
                 .put("text", BridgeMetadata.text(node))
-                .put("description", "")
+                .put("description", BridgeMetadata.description(node))
+                .put("description_status", BridgeMetadata.descriptionStatus(node))
                 .put("text_redacted", !safeText)
                 .put("text_encoding", "legacy_dump_escaped_lf_cr")
                 .put("editor_status", "unsupported")
@@ -97,6 +98,7 @@ final class AttachedJson {
                 .put("image", new JSONObject(BridgeMetadata.image(node)))
                 .put("background", new JSONObject(BridgeMetadata.background(node)))
                 .put("foreground", new JSONObject(BridgeMetadata.foreground(node)))
+                .put("progress", new JSONObject(BridgeMetadata.progress(node)))
                 .put("bounds", JSONObject.NULL)
                 .put("clipped_bounds", JSONObject.NULL)
                 .put("present", true)
@@ -129,6 +131,10 @@ final class AttachedJson {
 
         Double alpha = ViewProperties.number(node, "drawing:getAlpha()");
         n.put("alpha", alpha == null ? JSONObject.NULL : alpha);
+
+        for (java.util.Map.Entry<String, Object> state : BridgeMetadata.states(node).entrySet()) {
+            n.put(state.getKey(), state.getValue() == null ? JSONObject.NULL : state.getValue());
+        }
     }
 
     static String visibility(String visibility, boolean bridge) {

@@ -14,8 +14,10 @@ import android.text.method.SingleLineTransformationMethod;
 import android.text.method.TransformationMethod;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.Animation;
 import android.widget.CompoundButton;
 import android.widget.ImageView;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import java.io.BufferedWriter;
@@ -337,6 +339,59 @@ public final class ViewDumpBridgeTest {
         return hex.toString();
     }
 
+    static void stateCases() throws Exception {
+        View plain = new View();
+        String idle = dump(plain);
+
+        check(
+                idle.contains("voyemu:pressed=5,false ")
+                        && idle.contains("voyemu:activated=4,true ")
+                        && idle.contains("voyemu:hovered=5,false ")
+                        && idle.contains("voyemu:shown=4,true ")
+                        && idle.contains("voyemu:elevation=3,4.5 ")
+                        && idle.contains("voyemu:translation_z=3,1.5 ")
+                        && idle.contains("voyemu:transient_state=5,false ")
+                        && idle.contains("voyemu:animation=4,none ")
+                        && idle.contains("voyemu:description_status=4,none ")
+                        && !idle.contains("voyemu:content_description")
+                        && !idle.contains("voyemu:progress"));
+        plain.pressed = true;
+        plain.shown = false;
+        plain.animation = new Animation();
+        plain.animation.started = true;
+        plain.description = "Свет\nON";
+        String pressed = dump(plain);
+        check(
+                pressed.contains("voyemu:pressed=4,true ")
+                        && pressed.contains("voyemu:shown=5,false ")
+                        && pressed.contains("voyemu:animation=7,running ")
+                        && pressed.contains("voyemu:description_status=9,available ")
+                        && "Свет\\nON".equals(field(pressed, "voyemu:content_description")));
+        plain.animation.ended = true;
+        check(dump(plain).contains("voyemu:animation=4,idle "));
+        plain.description = new String(new char[1025]);
+        String overflow = dump(plain);
+        check(
+                overflow.contains("voyemu:description_status=8,overflow ")
+                        && !overflow.contains("voyemu:content_description"));
+        TextView password = new TextView();
+        password.inputType = 129;
+        password.description = "PRIVATE_VALUE";
+        String redacted = dump(password);
+        check(
+                redacted.contains("voyemu:description_status=8,redacted ")
+                        && !redacted.contains("PRIVATE_VALUE"));
+        ProgressBar volume = new ProgressBar();
+        String progress = dump(volume);
+        check(
+                progress.contains("voyemu:progress_indeterminate=5,false ")
+                        && progress.contains("voyemu:progress=2,35 ")
+                        && progress.contains("voyemu:progress_min=1,0 ")
+                        && progress.contains("voyemu:progress_max=3,100 "));
+        volume.indeterminate = true;
+        check(dump(volume).contains("voyemu:progress_indeterminate=4,true "));
+    }
+
     static void textCases() throws Exception {
         TextView plain = new TextView();
         String result = dump(plain);
@@ -550,6 +605,7 @@ public final class ViewDumpBridgeTest {
 
     public static void main(String[] args) throws Exception {
         textCases();
+        stateCases();
         layoutCases();
         imageCases();
         privacyCases();

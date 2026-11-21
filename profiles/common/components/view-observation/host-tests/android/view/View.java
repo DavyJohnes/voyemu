@@ -14,6 +14,9 @@ public class View {
     public Drawable background, foreground;
     public ColorStateList backgroundTint;
     public int[] drawableState = new int[0];
+    public boolean pressed, shown = true;
+    public CharSequence description;
+    public android.view.animation.Animation animation;
 
     public Handler getHandler() {
         return handler;
@@ -146,6 +149,42 @@ public class View {
 
     public Drawable getBackground() {
         return background;
+    }
+
+    public boolean isPressed() {
+        return pressed;
+    }
+
+    public boolean isActivated() {
+        return true;
+    }
+
+    public boolean isHovered() {
+        return false;
+    }
+
+    public boolean isShown() {
+        return shown;
+    }
+
+    public float getElevation() {
+        return 4.5f;
+    }
+
+    public float getTranslationZ() {
+        return 1.5f;
+    }
+
+    public boolean hasTransientState() {
+        return false;
+    }
+
+    public android.view.animation.Animation getAnimation() {
+        return animation;
+    }
+
+    public CharSequence getContentDescription() {
+        return description;
     }
 
     public Drawable getForeground() {
