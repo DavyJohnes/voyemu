@@ -196,8 +196,11 @@ int main() try {
 
     {
         auto r = request;
+        // expected takes exactly the five identity fields of an observation, without the ROI
+        // rectangle and display mapping that the result adds.
         r["expected"] = geometry;
         r["expected"].erase("rect");
+        r["expected"].erase("display_mapping");
         assert(capture_geometry(r, observation).at("rect") == b);
         r["expected"]["boot_id"] = "other";
         rejects(r, observation);
