@@ -126,18 +126,9 @@ final class BridgeMetadata {
         }
 
         numbers(node, output, "text_size_px", "text_scale_x", "letter_spacing");
-        String argb = ViewProperties.value(node, "voyemu:current_text_color_argb");
-        Long color = null;
-
-        if (argb != null && argb.matches("[0-9]{1,10}")) {
-            long parsed = Long.parseLong(argb);
-
-            if (parsed <= 0xffffffffL) {
-                color = parsed;
-            }
-        }
-
-        output.put("current_text_color_argb", color);
+        output.put(
+                "current_text_color_argb",
+                argb(ViewProperties.value(node, "voyemu:current_text_color_argb")));
 
         return output;
     }
@@ -426,6 +417,17 @@ final class BridgeMetadata {
         return output;
     }
 
+    /** The live View.getForeground() of one bridge node, read in this observation. */
+    static Map<String, Object> foreground(ViewDump.Node node) {
+        Map<String, Object> output = new LinkedHashMap<>();
+
+        if (present(node)) {
+            drawable(node, output, "foreground");
+        }
+
+        return output;
+    }
+
     /**
      * Puts drawable_status (available, none or unavailable), drawable_level and the drawable state
      * set from the wire fields voyemu:PREFIX_status, _level and _state; returns whether the
@@ -446,8 +448,112 @@ final class BridgeMetadata {
         int[] state = stateSet(ViewProperties.value(node, "voyemu:" + prefix + "_state"));
         output.put("drawable_state_status", state == null ? "unavailable" : "available");
         output.put("drawable_state", state);
+        identity(node, output, "voyemu:" + prefix);
 
         return true;
+    }
+
+    /**
+     * Puts identity_status and, when available, the drawable class, the current drawable of a
+     * container, its colour, gradient or bitmap identity and the view tint; a field the bridge did
+     * not write, or wrote malformed, is absent.
+     */
+    private static void identity(ViewDump.Node node, Map<String, Object> output, String key) {
+        boolean available =
+                "available".equals(ViewProperties.value(node, key + "_identity_status"));
+        output.put("identity_status", available ? "available" : "unavailable");
+
+        if (!available) {
+            return;
+        }
+
+        putMatching(node, output, key + "_class", "drawable_class", "[A-Za-z0-9_$.]{1,256}");
+        putMatching(node, output, key + "_current_class", "current_class", "[A-Za-z0-9_$.]{1,256}");
+        putArgb(output, "color_argb", ViewProperties.value(node, key + "_color_argb"));
+        String colors = ViewProperties.value(node, key + "_gradient_colors");
+
+        if (colors != null && colors.matches("[0-9]{1,10}(?:,[0-9]{1,10}){0,15}")) {
+            String[] parts = colors.split(",", -1);
+            long[] values = new long[parts.length];
+            boolean valid = true;
+
+            for (int i = 0; i < parts.length; ++i) {
+                values[i] = Long.parseLong(parts[i]);
+                valid &= values[i] <= 0xffffffffL;
+            }
+
+            if (valid) {
+                output.put("gradient_colors", values);
+            }
+        }
+
+        putMatching(
+                node,
+                output,
+                key + "_gradient_orientation",
+                "gradient_orientation",
+                "TOP_BOTTOM|TR_BL|RIGHT_LEFT|BR_TL|BOTTOM_TOP|BL_TR|LEFT_RIGHT|TL_BR");
+        putInteger(node, output, key + "_gradient_type", "gradient_type");
+        putInteger(node, output, key + "_shape", "shape");
+        Double radius = ViewProperties.number(node, key + "_corner_radius");
+
+        if (radius != null) {
+            output.put("corner_radius", radius);
+        }
+
+        putMatching(
+                node,
+                output,
+                key + "_bitmap_status",
+                "bitmap_status",
+                "available|none|too_large|budget_exhausted|unavailable");
+        putInteger(node, output, key + "_bitmap_width", "bitmap_width");
+        putInteger(node, output, key + "_bitmap_height", "bitmap_height");
+
+        if ("available".equals(output.get("bitmap_status"))) {
+            putMatching(node, output, key + "_bitmap_sha256", "bitmap_sha256", "[0-9a-f]{64}");
+        }
+
+        putMatching(node, output, key + "_tint_status", "tint_status", "none|available");
+        putArgb(output, "tint_color_argb", ViewProperties.value(node, key + "_tint_color_argb"));
+        putMatching(node, output, key + "_tint_mode", "tint_mode", "[A-Z_]{1,32}");
+    }
+
+    private static void putMatching(
+            ViewDump.Node node, Map<String, Object> output, String key, String name, String regex) {
+        String value = ViewProperties.value(node, key);
+
+        if (value != null && value.matches(regex)) {
+            output.put(name, value);
+        }
+    }
+
+    private static void putInteger(
+            ViewDump.Node node, Map<String, Object> output, String key, String name) {
+        Integer value = ViewProperties.integer(node, key);
+
+        if (value != null) {
+            output.put(name, value);
+        }
+    }
+
+    private static void putArgb(Map<String, Object> output, String name, String wire) {
+        Long color = argb(wire);
+
+        if (color != null) {
+            output.put(name, color);
+        }
+    }
+
+    /** An unsigned 32-bit ARGB colour as the bridge writes it, or null. */
+    static Long argb(String wire) {
+        if (wire == null || !wire.matches("[0-9]{1,10}")) {
+            return null;
+        }
+
+        long parsed = Long.parseLong(wire);
+
+        return parsed <= 0xffffffffL ? parsed : null;
     }
 
     /** Ascending distinct nonzero attributes, as the bridge writes them, or null. */

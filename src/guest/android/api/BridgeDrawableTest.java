@@ -193,11 +193,108 @@ public final class BridgeDrawableTest {
         require("none".equals(BridgeMetadata.background(both).get("drawable_status")));
     }
 
+    private static void identities() {
+        Map<String, Object> color =
+                BridgeMetadata.background(
+                        node(
+                                "voyemu:background_status", "available",
+                                "voyemu:background_level", "0",
+                                "voyemu:background_state", "",
+                                "voyemu:background_identity_status", "available",
+                                "voyemu:background_class",
+                                        "android.graphics.drawable.ColorDrawable",
+                                "voyemu:background_current_class",
+                                        "android.graphics.drawable.ColorDrawable",
+                                "voyemu:background_color_argb", "4279246896",
+                                "voyemu:background_tint_status", "available",
+                                "voyemu:background_tint_color_argb", "4294967295",
+                                "voyemu:background_tint_mode", "SRC_IN"));
+
+        require("available".equals(color.get("identity_status")));
+        require("android.graphics.drawable.ColorDrawable".equals(color.get("drawable_class")));
+        require(Long.valueOf(0xff102030L).equals(color.get("color_argb")));
+        require(Long.valueOf(0xffffffffL).equals(color.get("tint_color_argb")));
+        require("SRC_IN".equals(color.get("tint_mode")) && !color.containsKey("bitmap_status"));
+        Map<String, Object> gradient =
+                BridgeMetadata.foreground(
+                        node(
+                                "voyemu:foreground_status", "available",
+                                "voyemu:foreground_level", "0",
+                                "voyemu:foreground_state", "",
+                                "voyemu:foreground_identity_status", "available",
+                                "voyemu:foreground_gradient_colors", "4278190080,4294967295",
+                                "voyemu:foreground_gradient_orientation", "LEFT_RIGHT",
+                                "voyemu:foreground_gradient_type", "0",
+                                "voyemu:foreground_shape", "0",
+                                "voyemu:foreground_corner_radius", "12.5"));
+        require(
+                Arrays.equals(
+                        (long[]) gradient.get("gradient_colors"),
+                        new long[] {0xff000000L, 0xffffffffL}));
+        require(
+                "LEFT_RIGHT".equals(gradient.get("gradient_orientation"))
+                        && Double.valueOf(12.5).equals(gradient.get("corner_radius"))
+                        && Integer.valueOf(0).equals(gradient.get("shape")));
+        String hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        Map<String, Object> bitmap =
+                BridgeMetadata.image(
+                        node(
+                                "voyemu:drawable_status", "available",
+                                "voyemu:drawable_level", "1",
+                                "voyemu:drawable_state", "",
+                                "voyemu:drawable_identity_status", "available",
+                                "voyemu:drawable_bitmap_status", "available",
+                                "voyemu:drawable_bitmap_width", "48",
+                                "voyemu:drawable_bitmap_height", "48",
+                                "voyemu:drawable_bitmap_sha256", hash));
+        require(
+                hash.equals(bitmap.get("bitmap_sha256"))
+                        && Integer.valueOf(48).equals(bitmap.get("bitmap_width")));
+
+        // Malformed identity values are absent, never reinterpreted.
+        Map<String, Object> malformed =
+                BridgeMetadata.image(
+                        node(
+                                "voyemu:drawable_status", "available",
+                                "voyemu:drawable_level", "1",
+                                "voyemu:drawable_state", "",
+                                "voyemu:drawable_identity_status", "available",
+                                "voyemu:drawable_class", "bad class",
+                                "voyemu:drawable_color_argb", "4294967296",
+                                "voyemu:drawable_gradient_colors", "1,4294967296",
+                                "voyemu:drawable_gradient_orientation", "DIAGONAL",
+                                "voyemu:drawable_bitmap_status", "too_large",
+                                "voyemu:drawable_bitmap_sha256", hash));
+        require(
+                !malformed.containsKey("drawable_class")
+                        && !malformed.containsKey("color_argb")
+                        && !malformed.containsKey("gradient_colors")
+                        && !malformed.containsKey("gradient_orientation")
+                        && "too_large".equals(malformed.get("bitmap_status"))
+                        && !malformed.containsKey("bitmap_sha256"));
+        Map<String, Object> failed =
+                BridgeMetadata.background(
+                        node(
+                                "voyemu:background_status", "available",
+                                "voyemu:background_level", "0",
+                                "voyemu:background_state", "",
+                                "voyemu:background_identity_status", "unavailable",
+                                "voyemu:background_color_argb", "1"));
+        require(
+                "unavailable".equals(failed.get("identity_status"))
+                        && !failed.containsKey("color_argb"));
+        require(
+                BridgeMetadata.foreground(node("voyemu:foreground_status", "none"))
+                        .get("drawable_status")
+                        .equals("none"));
+    }
+
     public static void main(String[] args) {
         levels();
         absentAndUnavailable();
         stateSets();
         backgrounds();
+        identities();
         System.out.println("Bridge drawable metadata tests passed");
     }
 }

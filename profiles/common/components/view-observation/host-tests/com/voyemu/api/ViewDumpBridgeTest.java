@@ -1,6 +1,11 @@
 package com.voyemu.api;
 
+import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LevelListDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Looper;
@@ -179,6 +184,159 @@ public final class ViewDumpBridgeTest {
                         && both.contains("voyemu:background_status=9,available "));
     }
 
+    static String field(String dump, String key) {
+        int at = dump.indexOf(key + "=");
+
+        if (at < 0) {
+            return null;
+        }
+
+        int comma = dump.indexOf(',', at),
+                length = Integer.parseInt(dump.substring(at + key.length() + 1, comma));
+
+        return dump.substring(comma + 1, comma + 1 + length);
+    }
+
+    static void identities() throws Exception {
+        View solid = new View();
+
+        solid.background = new ColorDrawable(0xff102030);
+        String color = dump(solid);
+        check(
+                color.contains("voyemu:background_identity_status=9,available ")
+                        && "android.graphics.drawable.ColorDrawable"
+                                .equals(field(color, "voyemu:background_class"))
+                        && "4279246896".equals(field(color, "voyemu:background_color_argb"))
+                        && color.contains("voyemu:background_tint_status=4,none ")
+                        && !color.contains("voyemu:background_tint_mode"));
+        solid.backgroundTint = new ColorStateList(0x80ffffff, 0xff00ff00);
+        check("2164260863".equals(field(dump(solid), "voyemu:background_tint_color_argb")));
+        solid.drawableState = new int[] {16842919};
+        String pressed = dump(solid);
+        check(
+                "4278255360".equals(field(pressed, "voyemu:background_tint_color_argb"))
+                        && "SRC_IN".equals(field(pressed, "voyemu:background_tint_mode")));
+        View rounded = new View();
+        GradientDrawable shape = new GradientDrawable();
+        shape.color = new ColorStateList(0xff0000ff, 0xffff0000);
+        shape.radius = 12.5f;
+        rounded.foreground = shape;
+        String gradient = dump(rounded);
+        check(
+                gradient.contains("voyemu:foreground_status=9,available ")
+                        && "4278190335".equals(field(gradient, "voyemu:foreground_color_argb"))
+                        && "TOP_BOTTOM"
+                                .equals(field(gradient, "voyemu:foreground_gradient_orientation"))
+                        && "12.5".equals(field(gradient, "voyemu:foreground_corner_radius"))
+                        && !gradient.contains("voyemu:foreground_gradient_colors")
+                        && gradient.contains("voyemu:background_status=4,none "));
+        shape.color = null;
+        shape.colors = new int[] {0xff000000, 0xffffffff};
+        shape.orientation = GradientDrawable.Orientation.LEFT_RIGHT;
+        String colors = dump(rounded);
+        check(
+                "4278190080,4294967295".equals(field(colors, "voyemu:foreground_gradient_colors"))
+                        && "LEFT_RIGHT"
+                                .equals(field(colors, "voyemu:foreground_gradient_orientation"))
+                        && !colors.contains("voyemu:foreground_color_argb"));
+        shape.colors = new int[17];
+        check(!dump(rounded).contains("voyemu:foreground_gradient_colors"));
+    }
+
+    static void bitmaps() throws Exception {
+        ImageView icon = new ImageView();
+        Bitmap bitmap = new Bitmap(2, 1, new int[] {0x01020304, 0xfffefdfc});
+
+        icon.drawable = new BitmapDrawable(bitmap);
+        String first = dump(icon);
+        // SHA-256 of the big-endian ARGB bytes 01 02 03 04 ff fe fd fc.
+        String expected = sha256(new byte[] {1, 2, 3, 4, -1, -2, -3, -4});
+        check(
+                "available".equals(field(first, "voyemu:drawable_bitmap_status"))
+                        && "2".equals(field(first, "voyemu:drawable_bitmap_width"))
+                        && "1".equals(field(first, "voyemu:drawable_bitmap_height"))
+                        && expected.equals(field(first, "voyemu:drawable_bitmap_sha256")));
+        check(dump(icon).equals(first));
+        bitmap.pixels[1] = 0xfffefdfd;
+        check(!expected.equals(field(dump(icon), "voyemu:drawable_bitmap_sha256")));
+        icon.imageTint = new ColorStateList(0xff336699, 0xff336699);
+        String tinted = dump(icon);
+        check(
+                "4281558681".equals(field(tinted, "voyemu:drawable_tint_color_argb"))
+                        && "MULTIPLY".equals(field(tinted, "voyemu:drawable_tint_mode")));
+        bitmap.hardware = true;
+        String hardware = dump(icon);
+        check(
+                "unavailable".equals(field(hardware, "voyemu:drawable_bitmap_status"))
+                        && "2".equals(field(hardware, "voyemu:drawable_bitmap_width"))
+                        && !hardware.contains("voyemu:drawable_bitmap_sha256"));
+        icon.drawable = new BitmapDrawable(new Bitmap(257, 256, null));
+        String large = dump(icon);
+        check(
+                "too_large".equals(field(large, "voyemu:drawable_bitmap_status"))
+                        && "257".equals(field(large, "voyemu:drawable_bitmap_width"))
+                        && !large.contains("voyemu:drawable_bitmap_sha256"));
+        icon.drawable = new BitmapDrawable(null);
+        check("none".equals(field(dump(icon), "voyemu:drawable_bitmap_status")));
+        // A LevelListDrawable reports the bitmap of its current level.
+        LevelListDrawable card = new LevelListDrawable();
+        card.children =
+                new Drawable[] {
+                    new BitmapDrawable(new Bitmap(1, 1, new int[] {0xff000000})),
+                    new BitmapDrawable(new Bitmap(1, 1, new int[] {0xffffffff}))
+                };
+        icon.drawable = card;
+        String off = dump(icon);
+        card.setLevel(1);
+        String on = dump(icon);
+        check(
+                "android.graphics.drawable.LevelListDrawable"
+                                .equals(field(on, "voyemu:drawable_class"))
+                        && "android.graphics.drawable.BitmapDrawable"
+                                .equals(field(on, "voyemu:drawable_current_class"))
+                        && !field(on, "voyemu:drawable_bitmap_sha256")
+                                .equals(field(off, "voyemu:drawable_bitmap_sha256")));
+        // One request hashes a bounded number of pixels; the rest keep their size only.
+        View group = new View();
+        group.background = new BitmapDrawable(new Bitmap(256, 256, new int[256 * 256]));
+        StringWriter output = new StringWriter();
+        BufferedWriter writer = new BufferedWriter(output);
+        String[] statuses = new String[5];
+
+        for (int i = 0; i < statuses.length; i++) {
+            int start = output.getBuffer().length();
+            ViewDumpBridge.dumpViewProperties(null, group, writer);
+            writer.flush();
+            statuses[i] =
+                    field(output.getBuffer().substring(start), "voyemu:background_bitmap_status");
+        }
+
+        check("available".equals(statuses[3]) && "budget_exhausted".equals(statuses[4]));
+        View failing =
+                new View() {
+                    @Override
+                    public ColorStateList getBackgroundTintList() {
+                        throw new IllegalStateException("app override");
+                    }
+                };
+        failing.background = new ColorDrawable(0);
+        String unavailable = dump(failing);
+        check(
+                unavailable.contains("voyemu:background_identity_status=11,unavailable ")
+                        && unavailable.contains("voyemu:background_level=1,0 ")
+                        && !unavailable.contains("voyemu:background_class"));
+    }
+
+    static String sha256(byte[] bytes) throws Exception {
+        StringBuilder hex = new StringBuilder();
+
+        for (byte value : java.security.MessageDigest.getInstance("SHA-256").digest(bytes)) {
+            hex.append(String.format("%02x", value & 0xff));
+        }
+
+        return hex.toString();
+    }
+
     static void textCases() throws Exception {
         TextView plain = new TextView();
         String result = dump(plain);
@@ -244,6 +402,8 @@ public final class ViewDumpBridgeTest {
         imageLevels();
         stateSets();
         backgrounds();
+        identities();
+        bitmaps();
     }
 
     static void privacyCases() throws Exception {

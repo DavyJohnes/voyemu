@@ -1,6 +1,8 @@
 package android.view;
 
+import android.content.res.ColorStateList;
 import android.content.res.Resources;
+import android.graphics.PorterDuff;
 import android.graphics.drawable.Drawable;
 import android.os.Handler;
 
@@ -9,7 +11,9 @@ public class View {
     public Handler handler = new Handler();
     public boolean enabled = true;
     public ViewGroup.LayoutParams layout;
-    public Drawable background;
+    public Drawable background, foreground;
+    public ColorStateList backgroundTint;
+    public int[] drawableState = new int[0];
 
     public Handler getHandler() {
         return handler;
@@ -142,5 +146,29 @@ public class View {
 
     public Drawable getBackground() {
         return background;
+    }
+
+    public Drawable getForeground() {
+        return foreground;
+    }
+
+    public ColorStateList getBackgroundTintList() {
+        return backgroundTint;
+    }
+
+    public PorterDuff.Mode getBackgroundTintMode() {
+        return backgroundTint == null ? null : PorterDuff.Mode.SRC_IN;
+    }
+
+    public ColorStateList getForegroundTintList() {
+        return null;
+    }
+
+    public PorterDuff.Mode getForegroundTintMode() {
+        return null;
+    }
+
+    public int[] getDrawableState() {
+        return drawableState;
     }
 }

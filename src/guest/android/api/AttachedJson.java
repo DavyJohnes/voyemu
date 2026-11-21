@@ -96,6 +96,7 @@ final class AttachedJson {
                 .put("text_layout", new JSONObject(BridgeMetadata.textLayout(node)))
                 .put("image", new JSONObject(BridgeMetadata.image(node)))
                 .put("background", new JSONObject(BridgeMetadata.background(node)))
+                .put("foreground", new JSONObject(BridgeMetadata.foreground(node)))
                 .put("bounds", JSONObject.NULL)
                 .put("clipped_bounds", JSONObject.NULL)
                 .put("present", true)

@@ -37,4 +37,8 @@ public class Drawable {
     public int[] getState() {
         return state;
     }
+
+    public Drawable getCurrent() {
+        return this;
+    }
 }

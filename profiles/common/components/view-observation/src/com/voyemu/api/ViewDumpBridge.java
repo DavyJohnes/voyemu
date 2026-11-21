@@ -1,9 +1,15 @@
 package com.voyemu.api;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.PorterDuff;
 import android.graphics.Rect;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
@@ -17,6 +23,8 @@ import android.widget.TextView;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -29,6 +37,12 @@ public final class ViewDumpBridge {
     private static final int MAX_TEXT = 4096;
     private static final int MAX_SAMPLE = 16384;
     private static final int MAX_STATES = 64;
+    private static final int MAX_NESTING = 8;
+    private static final int MAX_GRADIENT_COLORS = 16;
+    // Pixel hashing is bounded per bitmap and per request so that it stays within the time budget.
+    private static final long MAX_BITMAP_PIXELS = 256 * 256;
+    private static final long MAX_REQUEST_PIXELS = 4 * MAX_BITMAP_PIXELS;
+    private static final int IMAGE = 0, BACKGROUND = 1, FOREGROUND = 2;
 
     private ViewDumpBridge() {}
 
@@ -41,6 +55,8 @@ public final class ViewDumpBridge {
     private static final class Budget {
         final long started = System.nanoTime();
         boolean failed;
+        // Written only by the sample that the request waits for.
+        long pixels = MAX_REQUEST_PIXELS;
 
         long remaining() {
             return REQUEST_NANOS - (System.nanoTime() - started);
@@ -88,7 +104,7 @@ public final class ViewDumpBridge {
                             new Callable<String>() {
                                 @Override
                                 public String call() {
-                                    return sample(view);
+                                    return sample(view, budget);
                                 }
                             });
 
@@ -141,7 +157,7 @@ public final class ViewDumpBridge {
                 || kind == (InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
     }
 
-    private static String sample(View view) {
+    private static String sample(View view, Budget budget) {
         StringBuilder result = new StringBuilder();
         TextView text = view instanceof TextView ? (TextView) view : null;
         boolean[] privacy = privacy(text);
@@ -176,10 +192,11 @@ public final class ViewDumpBridge {
         textLayout(result, text, sensitive);
 
         if (view instanceof ImageView) {
-            image(result, (ImageView) view);
+            image(result, (ImageView) view, budget);
         }
 
-        background(result, view);
+        viewDrawable(result, view, BACKGROUND, budget);
+        viewDrawable(result, view, FOREGROUND, budget);
 
         if (text != null && !sensitive) {
             CharSequence value = text.getText();
@@ -306,7 +323,7 @@ public final class ViewDumpBridge {
         }
     }
 
-    private static void image(StringBuilder result, ImageView image) {
+    private static void image(StringBuilder result, ImageView image, Budget budget) {
         ImageView.ScaleType scale = image.getScaleType();
 
         entry(
@@ -360,30 +377,227 @@ public final class ViewDumpBridge {
 
         if (drawable != null) {
             drawableState(result, "voyemu:drawable_state", drawable);
+            identity(result, "voyemu:drawable", image, drawable, IMAGE, budget);
         }
     }
 
-    /** The live View.getBackground(): presence, level and state set, read like an image. */
-    private static void background(StringBuilder result, View view) {
-        Drawable background;
+    /**
+     * The live View.getBackground() or View.getForeground(): presence, level, state set and
+     * identity, read like an image.
+     */
+    private static void viewDrawable(StringBuilder result, View view, int kind, Budget budget) {
+        String prefix = kind == FOREGROUND ? "voyemu:foreground" : "voyemu:background";
+        Drawable drawable;
         int level;
 
         try {
-            background = view.getBackground();
-            level = background == null ? 0 : background.getLevel();
+            drawable = kind == FOREGROUND ? view.getForeground() : view.getBackground();
+            level = drawable == null ? 0 : drawable.getLevel();
         } catch (RuntimeException unavailable) {
-            // checkstyle-allow IllegalCatch: an app getBackground override may throw.
-            entry(result, "voyemu:background_status", "unavailable");
+            // checkstyle-allow IllegalCatch: an app drawable getter override may throw.
+            entry(result, prefix + "_status", "unavailable");
 
             return;
         }
 
-        entry(result, "voyemu:background_status", background == null ? "none" : "available");
+        entry(result, prefix + "_status", drawable == null ? "none" : "available");
 
-        if (background != null) {
-            entry(result, "voyemu:background_level", String.valueOf(level));
-            drawableState(result, "voyemu:background_state", background);
+        if (drawable != null) {
+            entry(result, prefix + "_level", String.valueOf(level));
+            drawableState(result, prefix + "_state", drawable);
+            identity(result, prefix, view, drawable, kind, budget);
         }
+    }
+
+    /**
+     * Writes under PREFIX the drawable class, the current drawable of a container, the colour,
+     * gradient or bitmap of that current drawable and the tint the view applies; an app override
+     * that throws leaves only PREFIX_identity_status unavailable.
+     */
+    private static void identity(
+            StringBuilder result,
+            String prefix,
+            View view,
+            Drawable drawable,
+            int kind,
+            Budget budget) {
+        StringBuilder read = new StringBuilder();
+
+        try {
+            entry(read, prefix + "_class", drawable.getClass().getName());
+            Drawable current = current(drawable);
+            entry(read, prefix + "_current_class", current.getClass().getName());
+
+            if (current instanceof ColorDrawable) {
+                entry(read, prefix + "_color_argb", argb(((ColorDrawable) current).getColor()));
+            } else if (current instanceof GradientDrawable) {
+                gradient(read, prefix, (GradientDrawable) current);
+            } else if (current instanceof BitmapDrawable) {
+                bitmap(read, prefix, ((BitmapDrawable) current).getBitmap(), budget);
+            }
+
+            tint(read, prefix, view, kind);
+        } catch (RuntimeException unavailable) {
+            // checkstyle-allow IllegalCatch: an app Drawable or tint override may throw.
+            entry(result, prefix + "_identity_status", "unavailable");
+
+            return;
+        }
+
+        entry(result, prefix + "_identity_status", "available");
+        result.append(read);
+    }
+
+    /**
+     * The drawable that a container such as a StateListDrawable currently shows, followed through
+     * at most MAX_NESTING levels; a plain drawable is its own current drawable.
+     */
+    // Compares identity on purpose: getCurrent() returns this drawable itself, and an app may
+    // override equals().
+    @SuppressWarnings("ReferenceEquality")
+    private static Drawable current(Drawable drawable) {
+        Drawable current = drawable;
+
+        for (int depth = 0; depth < MAX_NESTING; depth++) {
+            Drawable next = current.getCurrent();
+
+            if (next == null || next == current) {
+                break;
+            }
+
+            current = next;
+        }
+
+        return current;
+    }
+
+    /** The tint list, its colour for the current view state and the tint mode of one drawable. */
+    private static void tint(StringBuilder read, String prefix, View view, int kind) {
+        ColorStateList tint =
+                kind == IMAGE
+                        ? ((ImageView) view).getImageTintList()
+                        : kind == FOREGROUND
+                                ? view.getForegroundTintList()
+                                : view.getBackgroundTintList();
+        PorterDuff.Mode mode =
+                kind == IMAGE
+                        ? ((ImageView) view).getImageTintMode()
+                        : kind == FOREGROUND
+                                ? view.getForegroundTintMode()
+                                : view.getBackgroundTintMode();
+
+        entry(read, prefix + "_tint_status", tint == null ? "none" : "available");
+
+        if (tint != null) {
+            entry(
+                    read,
+                    prefix + "_tint_color_argb",
+                    argb(tint.getColorForState(view.getDrawableState(), tint.getDefaultColor())));
+        }
+
+        if (mode != null) {
+            entry(read, prefix + "_tint_mode", ((Enum<?>) mode).name());
+        }
+    }
+
+    /** The current solid colour, the gradient colours and the shape of a GradientDrawable. */
+    private static void gradient(StringBuilder read, String prefix, GradientDrawable gradient) {
+        ColorStateList color = gradient.getColor();
+
+        if (color != null) {
+            entry(
+                    read,
+                    prefix + "_color_argb",
+                    argb(color.getColorForState(gradient.getState(), color.getDefaultColor())));
+        }
+
+        int[] colors = gradient.getColors();
+
+        if (colors != null && colors.length <= MAX_GRADIENT_COLORS) {
+            StringBuilder values = new StringBuilder();
+
+            for (int i = 0; i < colors.length; i++) {
+                values.append(i == 0 ? "" : ",").append(argb(colors[i]));
+            }
+
+            entry(read, prefix + "_gradient_colors", values.toString());
+        }
+
+        GradientDrawable.Orientation orientation = gradient.getOrientation();
+        entry(
+                read,
+                prefix + "_gradient_orientation",
+                orientation == null ? "unknown" : ((Enum<?>) orientation).name());
+        entry(read, prefix + "_gradient_type", String.valueOf(gradient.getGradientType()));
+        entry(read, prefix + "_shape", String.valueOf(gradient.getShape()));
+        entry(read, prefix + "_corner_radius", finite(gradient.getCornerRadius()));
+    }
+
+    /**
+     * The size of a bitmap and the SHA-256 of its row-major ARGB pixels, big-endian, while the
+     * bitmap and the request stay within their pixel bounds.
+     */
+    private static void bitmap(StringBuilder read, String prefix, Bitmap bitmap, Budget budget) {
+        if (bitmap == null || bitmap.isRecycled()) {
+            entry(read, prefix + "_bitmap_status", "none");
+
+            return;
+        }
+
+        int width = bitmap.getWidth(), height = bitmap.getHeight();
+        long pixels = (long) width * height;
+        entry(read, prefix + "_bitmap_width", String.valueOf(width));
+        entry(read, prefix + "_bitmap_height", String.valueOf(height));
+
+        if (pixels > MAX_BITMAP_PIXELS || pixels > budget.pixels) {
+            entry(
+                    read,
+                    prefix + "_bitmap_status",
+                    pixels > MAX_BITMAP_PIXELS ? "too_large" : "budget_exhausted");
+
+            return;
+        }
+
+        budget.pixels -= pixels;
+        MessageDigest digest;
+
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+            int[] row = new int[width];
+            byte[] bytes = new byte[width * 4];
+
+            for (int y = 0; y < height; y++) {
+                bitmap.getPixels(row, 0, width, 0, y, width, 1);
+
+                for (int x = 0; x < width; x++) {
+                    bytes[4 * x] = (byte) (row[x] >>> 24);
+                    bytes[4 * x + 1] = (byte) (row[x] >>> 16);
+                    bytes[4 * x + 2] = (byte) (row[x] >>> 8);
+                    bytes[4 * x + 3] = (byte) row[x];
+                }
+
+                digest.update(bytes);
+            }
+        } catch (NoSuchAlgorithmException | RuntimeException unavailable) {
+            // checkstyle-allow IllegalCatch: a hardware bitmap has no readable pixels.
+            entry(read, prefix + "_bitmap_status", "unavailable");
+
+            return;
+        }
+
+        StringBuilder hex = new StringBuilder();
+
+        for (byte value : digest.digest()) {
+            hex.append(Character.forDigit((value >> 4) & 15, 16))
+                    .append(Character.forDigit(value & 15, 16));
+        }
+
+        entry(read, prefix + "_bitmap_status", "available");
+        entry(read, prefix + "_bitmap_sha256", hex.toString());
+    }
+
+    private static String argb(int color) {
+        return String.valueOf(color & 0xffffffffL);
     }
 
     /** Ascending distinct nonzero state attributes; an app getState override may fail alone. */
