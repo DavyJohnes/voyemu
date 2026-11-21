@@ -399,6 +399,8 @@ int main(int argc, char **argv) try {
                editor.at("privacy").at("editable") == true);
         auto tap = request;
         tap["op"] = "input.tap";
+        // Admission binds a request ID to one action, so every tap takes its own.
+        tap["request_id"] = random_token();
         tap.erase("screens");
         tap["session"]["ownership_id"] = ownership;
         tap["screen"] = "primary";
