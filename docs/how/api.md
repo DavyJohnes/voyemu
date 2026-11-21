@@ -71,7 +71,7 @@ Pointer input takes `screen`; UI observation and screenshots take either `screen
 | `cluster` | Yes | Kanzi, see [the cluster UI tree](#cluster-ui-tree) | No |
 | `hud` | No, `TEST_UNSUPPORTED` | No, `TEST_UNSUPPORTED` | No |
 
-A screenshot proves what the guest showed, not that a scenario succeeded. `session.ui` reads the Android UI tree through the UI observer in the guest; attached window nodes also carry the current drawable state, the level and state set of the image and background, see [observations](#observations). `session.wait` waits for readiness or a condition, and `session.watch.*` delivers session events in batches.
+A screenshot proves what the guest showed, not that a scenario succeeded. `session.ui` reads the Android UI tree through the UI observer in the guest; attached window nodes also carry the view states, text style and layout and the image, background and foreground drawables, see [attached nodes](#attached-nodes). `session.wait` waits for readiness or a condition, and `session.watch.*` delivers session events in batches.
 
 Providers are external processes that `session.start` registers from pinned manifest files, up to four; their observations appear in `session.observe`. QNX frames are also available over gRPC, see [launch and sessions](launch.md).
 
@@ -88,7 +88,10 @@ JSON
 | Profile | Observation |
 | --- | --- |
 | `free-09-chinese-20260106-6.0.3`, `free-11-chinese-20250710-6.11.1`, `free-11-chinese-20260731-7.3.1` | The current Gauge tree: node names, effective visibility and enabled state, Kanzi text, the resolved visibility, enabled state, opacity and actual size of each node with an explicit status, and the Screen window whose post produced the snapshot |
+| `free-09-chinese-20221230-nxp-rc45`, `free-11-russian-20260318-rc1` | `status: "unsupported"`: the profile declares no Kanzi Gauge observer |
 | `passion-11-russian-20260403-2.1.4.80` | `status: "unsupported"`: the Passion cluster has no Kanzi Gauge |
+
+A profile without the Kanzi Gauge observer and a session without a cluster return `status: "unsupported"` with `error_code: "TEST_UNSUPPORTED"` at once, without waiting for `timeout_ms`.
 
 Memory and traversal time budgets bound the size and depth of the tree. An interrupted traversal returns a prefix of complete nodes marked `partial` with an explicit reason. The whole `session.ui` JSON response fits one shared 100 MiB budget for all requested screens. When some nodes do not fit, the response and the affected screens get `partial` and `partial_reason: host_response_byte_budget`, and the remaining nodes keep all their required ancestors. When the metadata alone exceeds the budget, the response is `CLUSTER_UI_RESOURCE_LIMIT`. A response with an unavailable source after the deadline can keep small observations already received; it is limited to 64 KiB and makes no further guest reads.
 
@@ -201,13 +204,20 @@ The supervisor starts the `timeout_ms` observation budget when it receives the r
 
 ## Observations
 
-`session.ui` reads the cluster and both multimedia screens concurrently within one `timeout_ms`. The `voyemu.session.ui.v1` result always contains `cluster`, `multimedia[0]` for the primary screen and `multimedia[1]` for the secondary screen; unselected slots are `null`. Each selected slot has `screen`, `status`, `complete`, `nodes` and `windows`. An unavailable or unsupported source returns empty arrays. A source read error appears in `error_code`, and with explicitly selected screens also in `error`. The aggregate status `ready` means that the response is complete for all selected screens, `partial` that there is at least one observation and `unavailable` that there is none. Reads of different screens are not atomic.
+`session.ui` reads the cluster and both multimedia screens concurrently within one `timeout_ms`. The `voyemu.session.ui.v1` result always contains `cluster`, `multimedia[0]` for the primary screen and `multimedia[1]` for the secondary screen; unselected slots are `null`. Each selected slot has `screen`, `status`, `complete`, `nodes` and `windows`; explicitly requested `rear` and `hud` slots come in the `screens` array of the result, and every node carries the role of its screen in `screen`. An unavailable or unsupported source returns empty arrays. A source read error appears in `error_code`, and with explicitly selected screens also in `error`. The aggregate status `ready` means that the response is complete for all selected screens, `partial` that there is at least one observation and `unavailable` that there is none. Reads of different screens are not atomic.
 
 When both multimedia screens are selected, Voyemu reads them concurrently through the attached-window observer. Requests with a selector or the `interactive` scope use a separate observation mode. With `scope` and `selector` a request selects multimedia screens only, and only explicitly. `scope` takes `all_attached` and `interactive`; `interactive` needs Android API30 and observer support. `selector: {resource_id: "package:id/name", package: "package"}` returns up to 64 matches per screen; `resource_id` is required and `package` only narrows the selection. `all_attached` can include windows whose geometry is not mapped to the screen. An empty selection can be a complete observation.
 
+| Screen | UI tree source | Profiles |
+| --- | --- | --- |
+| `cluster` | Kanzi Gauge | Free 6.0.3, 6.11.1 and 7.3.1; `unsupported` on Free NXP RC45, Free RC1 and Passion, see [the cluster UI tree](#cluster-ui-tree) |
+| `primary`, `secondary` | Android | Every profile |
+| `rear` | Android, attached windows | Profiles with the rear screen |
+| `hud` | None, `unsupported` | Passion |
+
 ### Kanzi tree
 
-The `cluster` slot reads the current Kanzi node tree of the Gauge layer on Free 6.0.3, 6.11.1 and 7.3.1 prepared with matching instrumented QNX images; with a running cluster, Passion returns `status: "unsupported"` in this slot. The observer inside Gauge walks the tree on its render thread right after a successful Screen post, at most every 250 ms, calls only exported Kanzi functions and never changes the scene.
+The `cluster` slot reads the current Kanzi node tree of the Gauge layer on Free 6.0.3, 6.11.1 and 7.3.1 prepared with matching instrumented QNX images; the other profiles return `status: "unsupported"` in this slot, see [the cluster UI tree](#cluster-ui-tree). The observer inside Gauge walks the tree on its render thread right after a successful Screen post, at most every 250 ms, calls only exported Kanzi functions and never changes the scene.
 
 | Field | Content |
 | --- | --- |
@@ -228,19 +238,44 @@ The supervisor reads the Android UI observer through embedded ADB and carries it
 
 For the attached ViewServer source, `enumeration_complete` means that every listed window was read, and `metadata_complete` that the node privacy and text metadata are known. Even without read failures a tree with windows and nodes can report `complete: false` because metadata is unknown; this is not a tree read timeout. A client checks `window_read_failures`, `unavailable_windows`, `selection_coverage` and `text_redacted`. Unknown metadata confirms neither that text is available nor that input is unobstructed.
 
-Attached ViewServer nodes also carry the current drawable state, read on the UI thread of the application during this observation. Accessibility nodes have no drawable fields.
+A primary-screen Accessibility observation needs at least one `TYPE_APPLICATION` window with a non-null root. An inventory of system windows only is rejected with `application_window_unverified`. Within the original deadline one reconnect is allowed, keeping the boot identity checks and the snapshot gate; when the application root is still absent, the observation is rejected. This check does not fully reconcile WindowManager with Accessibility and does not guarantee that it detects every omitted window.
+
+### Attached nodes
+
+The view bridge in the guest framework reads the attached ViewServer nodes on the UI thread of the application during this observation and marks them `bridge_version: 1`. Without the bridge the fields below are absent or `null`, and the text is redacted.
 
 | Field | Content |
 | --- | --- |
-| `image.drawable_status` | On an `ImageView` node: `available`, `none` when there is no drawable, or `unavailable` when the read failed |
-| `image.drawable_level` | Only with `available`: the actual `Drawable.getLevel()` |
-| `image.drawable_state` | Only with `available`: the ascending nonzero attribute IDs of `Drawable.getState()`, for example `16842913` for `android:state_selected` |
-| `image.drawable_state_status` | `unavailable` when the state set could not be read; the level stays valid |
-| `background` | On every node with `bridge_version: 1`: the same four fields for `View.getBackground()` |
+| `enabled`, `clickable`, `long_clickable`, `focusable`, `focused`, `selected` | The `View` states; `checked` only on a `CompoundButton` |
+| `pressed`, `activated`, `hovered` | `View.isPressed()`, `View.isActivated()` and `View.isHovered()` |
+| `view_visibility`, `visible` | The own `View.getVisibility()`: `VISIBLE`, `INVISIBLE` or `GONE`; `visible` ignores ancestors |
+| `shown` | The effective visibility `View.isShown()`, including ancestors |
+| `alpha`, `elevation`, `translation_z` | `View.getAlpha()`, `View.getElevation()` and `View.getTranslationZ()`; the last two in pixels |
+| `animation`, `transient_state` | `running` for a started and unfinished `View.getAnimation()`, `idle` for a finished or not yet started one, or `none`; property animators are not visible here. `transient_state` is `View.hasTransientState()` |
+| `description`, `description_status` | The content description up to 1024 characters; the status is `available`, `none`, `overflow`, `redacted` together with redacted text, or `unknown` without the bridge |
+| `layout` | The measured and minimum size, padding, scroll, `params_type` (`none`, `basic` or `margin`), `layout_width` and `layout_height` (`-1` for `MATCH_PARENT`, `-2` for `WRAP_CONTENT`) and margins |
+| `text_style` | `current_text_color_argb` (an unsigned 32-bit ARGB colour), `text_size_px`, `text_scale_x` and `letter_spacing` |
+| `text_layout` | `status`; with `available` also the text length, size, baseline, gravity, padding, `font_style`, `fake_bold`, `skew_x`, `paint_flags`, `alignment` and up to 32 `lines` with offsets, edges, top, baseline, bottom and ellipsis |
+| `progress` | On a `ProgressBar`: `status` and, with `available`, `indeterminate`, `progress`, `min` and `max` |
+| `image` | On an `ImageView`: `scale_type`, the nine `matrix` values in `android.graphics.Matrix` order and the drawable fields below |
+| `background`, `foreground` | The drawable fields of `View.getBackground()` and `View.getForeground()` |
 
-A level is never substituted: without a read it is absent and the status is `unavailable`. These fields come with a request for both multimedia screens without a selector, or for explicit screens with `scope: "all_attached"`, for example `{"schema":1,"request_id":"ui-1","op":"session.ui","profile":"PROFILE","session":{"id":"SESSION"},"screen":"primary","scope":"all_attached"}`. A client compares levels within the same window and node, not across a rebuilt window by `resource_id`.
+| Drawable field | Content |
+| --- | --- |
+| `drawable_status` | `available`, `none` when there is no drawable, or `unavailable` when the read failed |
+| `drawable_level` | Only with `available`: the actual `Drawable.getLevel()` |
+| `drawable_state` | Only with `available`: the ascending nonzero attribute IDs of `Drawable.getState()`, for example `16842913` for `android:state_selected` |
+| `drawable_state_status` | `unavailable` when the state set could not be read; the level stays valid |
+| `identity_status` | `available` when the fields below were read |
+| `drawable_class`, `current_class` | The class of the drawable and of its current drawable, which differs for a container such as `StateListDrawable` or `LevelListDrawable` |
+| `color_argb` | The colour of a `ColorDrawable` or the current solid colour of a `GradientDrawable` |
+| `gradient_colors`, `gradient_orientation`, `gradient_type`, `shape`, `corner_radius` | The gradient of a `GradientDrawable`: up to 16 colours, the `GradientDrawable.Orientation` name and the values of the same getters |
+| `bitmap_status`, `bitmap_width`, `bitmap_height`, `bitmap_sha256` | The bitmap of a `BitmapDrawable`: its size and, with `available`, the SHA-256 of its ARGB pixels row by row, each pixel in big-endian order; `too_large` above 65536 pixels, `budget_exhausted` after 262144 hashed pixels in one window read, `unavailable` for a bitmap without readable pixels and `none` without a bitmap |
+| `tint_status`, `tint_color_argb`, `tint_mode` | The tint list that the view applies to this drawable, its colour for the current state of the view and the `PorterDuff.Mode` name |
 
-A primary-screen Accessibility observation needs at least one `TYPE_APPLICATION` window with a non-null root. An inventory of system windows only is rejected with `application_window_unverified`. Within the original deadline one reconnect is allowed, keeping the boot identity checks and the snapshot gate; when the application root is still absent, the observation is rejected. This check does not fully reconcile WindowManager with Accessibility and does not guarantee that it detects every omitted window.
+The identity fields describe the current drawable of a container; a field that does not apply to its class is absent. A level is never substituted: without a read it is absent and the status is `unavailable`. A client compares levels and bitmap hashes within the same window and node, not across a rebuilt window by `resource_id`.
+
+These fields come with a request for both multimedia screens without a selector, for `secondary` or `rear` alone, and for explicit screens with `scope: "all_attached"`, for example `{"schema":1,"request_id":"ui-1","op":"session.ui","profile":"PROFILE","session":{"id":"SESSION"},"screen":"primary","scope":"all_attached"}`. One `primary` screen without `scope`, as well as a primary-screen request with a selector and without `scope`, is read through Accessibility: its nodes carry `description`, the effective `visible` of `isVisibleToUser()`, `long_clickable`, `focusable`, `checkable`, `scrollable` and the [editor fields](#editor-fields), but none of the bridge fields.
 
 ### Editor fields
 
