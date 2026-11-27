@@ -59,7 +59,7 @@ inline bool android_renderer_supported(std::string_view mode) {
            mode == "swiftshader_indirect" || mode == "guest";
 }
 
-inline const std::string &checked_android_renderer(const std::string &mode) {
+inline std::string checked_android_renderer(std::string mode) {
     if (!android_renderer_supported(mode)) {
         throw VoyemuError("ANDROID_GPU", "unsupported prepared renderer");
     }

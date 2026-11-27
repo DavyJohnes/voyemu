@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
+#include <type_traits>
 using namespace voyemu;
 
 int main() {
@@ -341,6 +342,9 @@ int main() {
         }
 
         // Preparation and start pass the same renderers; guest renders in software in the guest.
+        static_assert(std::is_same_v<decltype(checked_android_renderer(std::string{"guest"})),
+                                     std::string>);
+
         for (const std::string mode :
              {"auto", "auto-no-window", "host", "swiftshader_indirect", "guest"}) {
             if (checked_android_renderer(mode) != mode) {
