@@ -646,6 +646,23 @@ int main(int argc, char **argv) {
                            {{"local", true},
                             {"android", {{"package", "system-images;android-30;default;x86_64"}}},
                             {"components", {{"own", "components/own"}}}});
+
+        // An empty cache cannot supply a source-only recipe without the pinned NDK.
+        if (const char *ndk = std::getenv("NDK_HOME"); !ndk || !*ndk) {
+            bool missing = false;
+            try {
+                (void)install_native_component(root, "x86", "own", Json::object(), true);
+            } catch (const VoyemuError &error) {
+                missing = error.code() == "ANDROID_NATIVE_ASSET_MISSING" &&
+                          std::string_view(error.what()).find("requires the pinned NDK") !=
+                                  std::string_view::npos;
+            }
+
+            check(missing && !std::filesystem::exists(root / ".local/toolchains/android-native" /
+                                                      x86_sha / "libown.so"),
+                  "an offline source-only recipe with no NDK leaves the component uncached");
+        }
+
         const auto x86 = build_native_component(x86_component, compiler, pin, root / "x86-compiler",
                                                 0, {}, "x86_64");
         check(x86.at("abi") == "x86_64" &&
