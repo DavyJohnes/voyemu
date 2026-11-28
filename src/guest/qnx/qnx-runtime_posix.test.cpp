@@ -1,6 +1,7 @@
 #include <cassert>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -12,6 +13,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <system_error>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -161,7 +163,24 @@ static void mcd_tests(const std::string &original, const fs::path &temp, const f
     const auto helper = original.find("qm_mcd_predicate() {");
     const auto at = helper != std::string::npos && helper < start ? helper : start;
     const auto functions = original.substr(at, end - at);
-    const auto sock = temp / "mcd.sock", missing = temp / "missing.sock",
+    // TMPDIR may be inside a checkout whose path is too long for a UNIX socket.
+    char socket_directory[] = "/tmp/voyemu-mcd-XXXXXX";
+
+    if (!::mkdtemp(socket_directory)) {
+        throw std::system_error(errno, std::generic_category(),
+                                "create private MCD socket directory");
+    }
+
+    struct SocketDirectory {
+        fs::path path;
+
+        ~SocketDirectory() {
+            std::error_code error;
+            fs::remove_all(path, error);
+        }
+    } endpoint{socket_directory};
+
+    const auto sock = endpoint.path / "mcd.sock", missing = temp / "missing.sock",
                regular = temp / "regular.sock", pidfile = temp / "mcd.pid",
                script = temp / "mcd-test.sh";
     const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
