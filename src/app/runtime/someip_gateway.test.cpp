@@ -2,6 +2,7 @@
 #include "someip_e2e.hpp"
 #include <cassert>
 #include <iostream>
+#include <set>
 #include <vector>
 using namespace voyemu;
 namespace {
@@ -120,6 +121,127 @@ std::vector<Bytes> drain(SomeipGateway &gateway, SomeipGateway::Clock::time_poin
 Bytes udp_payload(const Bytes &frame) {
     return Bytes(frame.begin() + 46, frame.end());
 }
+
+void verify_cyclic_offers(const std::vector<Bytes> &frames, const SomeipContract &contract,
+                          std::size_t expected_frames) {
+    assert(frames.size() == expected_frames);
+    std::set<std::pair<unsigned, unsigned>> offered;
+
+    for (const auto &frame : frames) {
+        const auto vlan = get(frame, 14, 2) & 0xfff;
+        const auto sd = udp_payload(frame);
+        const auto entries = get(sd, 20, 4);
+        assert(frame.size() <= 1518 && get(frame, 20, 2) + 18 == frame.size());
+        assert(get(frame, 34, 4) == 0xef050102 && get(frame, 40, 2) == 30490);
+        assert(get(sd, 0, 4) == 0xffff8100 && sd[16] == 0x80 && entries && entries % 16 == 0);
+        assert(get(sd, 24 + entries, 4) == 12 && get(sd, 28 + entries, 4) == 0x00090400 &&
+               get(sd, 32 + entries, 4) == (0xac10000a | ((100 + vlan) << 8)) &&
+               get(sd, 38 + entries, 2) == 30501);
+
+        for (std::size_t at = 24; at < 24 + entries; at += 16) {
+            const auto service = get(sd, at + 4, 2);
+            assert(sd[at] == 1 && get(sd, at + 1, 3) == 0x10 && get(sd, at + 6, 2) == 1 &&
+                   sd[at + 8] == 1 && get(sd, at + 9, 3) == 5 && get(sd, at + 12, 4) == 1);
+            assert(offered.emplace(vlan, service).second);
+        }
+    }
+
+    assert(offered.size() == contract.services.size());
+
+    for (const auto &service : contract.services) {
+        assert(offered.contains({service.vlan, service.id}));
+    }
+}
+
+void cyclic_offer_load(const SomeipService &driving) {
+    auto fixture = [](unsigned vlan, std::uint16_t id) {
+        return SomeipService{.name = "synthetic", .vlan = vlan, .id = id, .minor = 1};
+    };
+    SomeipContract busy{{driving}};
+    constexpr std::array<unsigned, 5> services{24, 24, 15, 21, 4};
+    std::uint16_t id = 0x4000;
+
+    for (unsigned i = 0; i < services.size(); ++i) {
+        for (unsigned count = (i == 2 ? 1 : 0); count < services[i]; ++count) {
+            busy.services.push_back(fixture(10 + i, id++));
+        }
+    }
+
+    assert(busy.services.size() == 88);
+    const auto now = SomeipGateway::Clock::now();
+    using namespace std::chrono_literals;
+    SomeipGateway discovery(busy);
+    verify_cyclic_offers(drain(discovery, now), busy, 5);
+    assert(drain(discovery, now + 999ms).empty());
+    verify_cyclic_offers(drain(discovery, now + 1s), busy, 5);
+
+    SomeipContract oversized;
+
+    for (std::uint16_t sid = 1000; sid < 1100; ++sid) {
+        oversized.services.push_back(fixture(12, sid));
+    }
+
+    SomeipGateway mtu(oversized);
+    verify_cyclic_offers(drain(mtu, now), oversized, 2);
+
+    // A TAP serving one slot roughly every 55 ms must see both new state values before
+    // the OEM's 500 ms notification deadline even with all cyclic offers enabled.
+    SomeipGateway paced(busy);
+    Bytes endpoint{0, 9, 4, 0};
+    endpoint.insert(endpoint.end(), guest_ip.begin(), guest_ip.end());
+    endpoint.insert(endpoint.end(), {0, 17});
+    put(endpoint, 50101, 2);
+    const auto subscribe = sd(gateway_ip, entry(0x06, 0x2000, 5, 0x2000, 1), endpoint);
+    paced.receive(sd(group, entry(0x00, 0x2000, 3, 0, 0), {}), now);
+    paced.receive(subscribe, now);
+    Bytes frame;
+    assert(paced.next(frame, now) && get(frame, 34, 4) == 0xac10701e &&
+           udp_payload(frame)[24] == 1 && get(udp_payload(frame), 20, 4) == 16);
+    assert(paced.next(frame, now) && udp_payload(frame)[24] == 7);
+
+    unsigned patched = 0;
+    std::array<int, 2> start_ms{}, observed_ms{};
+
+    for (int elapsed = 55; elapsed < 8000; elapsed += 55) {
+        const auto tick = now + std::chrono::milliseconds(elapsed);
+
+        if (elapsed == 4015) {
+            paced.receive(subscribe, tick);
+        }
+
+        if (patched < 2 && elapsed >= (patched ? 6000 : 1000)) {
+            start_ms[patched] = elapsed;
+            const auto wire = patched == 0 ? 53700 : 56400;
+            paced.apply(
+                    {{"map_sha256", passion_map_sha256}, {"raw_oem", {{"VehicleSpeed", wire}}}});
+            ++patched;
+        }
+
+        if (!paced.next(frame, tick)) {
+            continue;
+        }
+
+        const auto message = udp_payload(frame);
+
+        if (get(message, 0, 4) != 0x20008001) {
+            continue;
+        }
+
+        const Bytes payload(message.begin() + 16, message.end());
+        assert(someip_e2e_p07_valid(payload, 0x20008001));
+        const auto value = get(payload, 32, 4);
+
+        for (std::size_t i = 0; i < observed_ms.size(); ++i) {
+            if (!observed_ms[i] && value == (i == 0 ? 53700 : 56400)) {
+                observed_ms[i] = elapsed;
+            }
+        }
+    }
+
+    for (std::size_t i = 0; i < observed_ms.size(); ++i) {
+        assert(observed_ms[i] >= start_ms[i] && observed_ms[i] - start_ms[i] <= 500);
+    }
+}
 } // namespace
 
 int main() try {
@@ -144,6 +266,7 @@ int main() try {
     };
 
     assert(someip_contract(someip_contract_json(contract)).services.size() == 2);
+    cyclic_offer_load(contract.services.front());
     SomeipGateway gateway(contract);
     auto now = SomeipGateway::Clock::now();
 

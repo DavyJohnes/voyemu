@@ -111,8 +111,8 @@ private:
     void send_sd(unsigned vlan, const std::array<std::uint8_t, 4> &destination, std::uint16_t port,
                  std::span<const std::uint8_t> entries, std::span<const std::uint8_t> options,
                  bool unicast);
-    void offer(unsigned vlan, std::size_t service, const std::array<std::uint8_t, 4> &destination,
-               std::uint16_t port, bool unicast);
+    void offer(unsigned vlan, std::span<const std::size_t> services,
+               const std::array<std::uint8_t, 4> &destination, std::uint16_t port, bool unicast);
     void notify(const Subscriber &subscriber);
 };
 } // namespace voyemu

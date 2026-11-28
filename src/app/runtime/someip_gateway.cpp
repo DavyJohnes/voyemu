@@ -10,6 +10,9 @@ constexpr Address sd_group{239, 5, 1, 2};
 constexpr std::uint32_t ttl_seconds = 5;
 constexpr auto offer_period = std::chrono::seconds(1);
 constexpr auto event_period = std::chrono::milliseconds(200);
+// IPv4 MTU minus IP, UDP, SOME/IP and SD headers and one IPv4 UDP endpoint option.
+constexpr std::size_t offer_entry_bytes = 16;
+constexpr std::size_t max_offer_entries = (1500 - (20 + 8 + 16 + 12 + 12)) / offer_entry_bytes;
 
 Address own_address(unsigned vlan) {
     return {172, 16, static_cast<std::uint8_t>(100 + vlan), 10};
@@ -450,7 +453,7 @@ void SomeipGateway::sd(unsigned vlan, const Address &source, std::uint16_t port,
             } else if (yielded(s, now)) {
                 continue;
             } else if (type == 0x00) {
-                offer(vlan, s, source, port, true);
+                offer(vlan, std::span(&s, 1), source, port, true);
             } else if (type == 0x06) {
                 const auto group = static_cast<std::uint16_t>(get(entry, 14, 2));
                 const auto client = endpoint(entry[1], entry[3] >> 4);
@@ -490,22 +493,29 @@ void SomeipGateway::sd(unsigned vlan, const Address &source, std::uint16_t port,
     }
 }
 
-void SomeipGateway::offer(unsigned vlan, std::size_t index, const Address &destination,
-                          std::uint16_t port, bool unicast) {
-    const auto &service = contract_.services[index];
-    std::vector<std::uint8_t> entry{0x01, 0, 0, 0x10};
+void SomeipGateway::offer(unsigned vlan, std::span<const std::size_t> services,
+                          const Address &destination, std::uint16_t port, bool unicast) {
+    std::vector<std::uint8_t> entries;
 
-    put(entry, service.id, 2);
-    put(entry, service.instance, 2);
-    entry.push_back(service.major);
-    put(entry, ttl_seconds, 3);
-    put(entry, service.minor, 4);
+    entries.reserve(services.size() * offer_entry_bytes);
+
+    // Every service on this VLAN advertises the same IPv4 UDP endpoint at option index 0.
+    for (const auto index : services) {
+        const auto &service = contract_.services[index];
+        entries.insert(entries.end(), {0x01, 0, 0, 0x10});
+        put(entries, service.id, 2);
+        put(entries, service.instance, 2);
+        entries.push_back(service.major);
+        put(entries, ttl_seconds, 3);
+        put(entries, service.minor, 4);
+    }
+
     const auto own = own_address(vlan);
     std::vector<std::uint8_t> option{0x00, 0x09, 0x04, 0x00};
     option.insert(option.end(), own.begin(), own.end());
     option.insert(option.end(), {0x00, 0x11});
     put(option, event_port, 2);
-    send_sd(vlan, destination, port, entry, option, unicast);
+    send_sd(vlan, destination, port, entries, option, unicast);
 }
 
 void SomeipGateway::send_sd(unsigned vlan, const Address &destination, std::uint16_t port,
@@ -609,10 +619,22 @@ bool SomeipGateway::next(std::vector<std::uint8_t> &frame, Clock::time_point now
         if (due <= now) {
             due = now + offer_period;
 
+            std::array<std::size_t, max_offer_entries> batch{};
+            std::size_t used = 0;
+
             for (std::size_t s = 0; s < contract_.services.size(); ++s) {
                 if (contract_.services[s].vlan == service.vlan && !yielded(s, now)) {
-                    offer(service.vlan, s, sd_group, sd_port, false);
+                    batch[used++] = s;
+
+                    if (used == batch.size()) {
+                        offer(service.vlan, batch, sd_group, sd_port, false);
+                        used = 0;
+                    }
                 }
+            }
+
+            if (used) {
+                offer(service.vlan, std::span(batch).first(used), sd_group, sd_port, false);
             }
         }
     }
