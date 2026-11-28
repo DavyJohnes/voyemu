@@ -92,6 +92,7 @@ private:
     struct PendingFrame {
         std::vector<std::uint8_t> bytes;
         std::optional<Notification> notification;
+        bool follows_ack = false;
     };
     struct Station {
         std::array<std::uint8_t, 6> mac{};
@@ -108,6 +109,7 @@ private:
     // Services another station offers, until its offer expires.
     std::map<std::size_t, Clock::time_point> yielded_;
     Clock::time_point next_cycle_{};
+    bool last_was_notification_ = false;
     std::uint16_t sd_session_ = 0, event_session_ = 0, ip_id_ = 0;
 
     void sd(unsigned vlan, const std::array<std::uint8_t, 4> &source, std::uint16_t port,

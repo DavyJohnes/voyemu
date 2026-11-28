@@ -609,9 +609,10 @@ void SomeipGateway::notify(const Subscriber &subscriber, bool after_ack) {
         const auto previous = pending_.find(notification);
 
         if (previous == pending_.end()) {
-            pending_.emplace(notification, enqueue({{}, notification}));
+            pending_.emplace(notification, enqueue({{}, notification, after_ack}));
         } else if (after_ack) {
             // Keep the initial notification behind the reply that grants or renews it.
+            previous->second->follows_ack = true;
             queue_.splice(queue_.end(), queue_, previous->second);
         }
     }
@@ -739,6 +740,18 @@ bool SomeipGateway::next(std::vector<std::uint8_t> &frame, Clock::time_point now
     }
 
     while (!queue_.empty()) {
+        // Share the link with established streams during discovery bursts. Responses keep their
+        // order, and initial or renewed notifications stay behind the corresponding ACK.
+        if (!last_was_notification_ && !queue_.front().notification) {
+            const auto ready = std::find_if(queue_.begin(), queue_.end(), [](const auto &item) {
+                return item.notification && !item.follows_ack;
+            });
+
+            if (ready != queue_.end()) {
+                queue_.splice(queue_.begin(), queue_, ready);
+            }
+        }
+
         const auto notification = queue_.front().notification;
         frame = std::move(queue_.front().bytes);
         pop_front();
@@ -748,6 +761,8 @@ bool SomeipGateway::next(std::vector<std::uint8_t> &frame, Clock::time_point now
         }
 
         if (!frame.empty()) {
+            last_was_notification_ = notification.has_value();
+
             return true;
         }
     }

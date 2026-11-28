@@ -220,7 +220,66 @@ void pending_notification_freshness(const SomeipService &driving) {
     set_speed(54000);
     frames = drain(gateway, t0 + 1350ms);
     assert(frames.size() == 1024);
-    verify_speed(frames.back(), 54000, 3);
+    const auto event = std::find_if(frames.begin(), frames.end(), [](const Bytes &frame) {
+        return get(frame, 46, 4) == 0x20008001;
+    });
+    assert(event != frames.end());
+    verify_speed(*event, 54000, 3);
+}
+
+void queued_discovery_fairness(const SomeipService &driving) {
+    using namespace std::chrono_literals;
+    const auto t0 = SomeipGateway::Clock::time_point{} + 10s;
+    SomeipGateway gateway(SomeipContract{{driving}});
+    (void)drain(gateway, t0);
+    gateway.apply({{"map_sha256", passion_map_sha256}, {"raw_oem", {{"VehicleSpeed", 53700}}}});
+
+    Bytes endpoint{0, 9, 4, 0};
+    endpoint.insert(endpoint.end(), guest_ip.begin(), guest_ip.end());
+    endpoint.insert(endpoint.end(), {0, 17});
+    put(endpoint, 50101, 2);
+    const auto subscribe = entry(0x06, 0x2000, 5, 0x2000, 1);
+    gateway.receive(sd(gateway_ip, subscribe, endpoint), t0);
+    const auto started = drain(gateway, t0);
+    assert(started.size() == 2 && udp_payload(started.front())[24] == 7 &&
+           get(started.back(), 46, 4) == 0x20008001);
+
+    // At one outgoing slot per 3 ms, these unicast SD replies alone span 720 ms.
+    const auto now = t0 + 1s;
+    const auto find = sd(group, entry(0x00, 0x2000, 5, 1, 0), {});
+
+    for (unsigned i = 0; i < 240; ++i) {
+        gateway.receive(find, now);
+    }
+
+    ++endpoint.back(); // A new subscription at UDP port 50102.
+    gateway.receive(sd(gateway_ip, subscribe, endpoint), now);
+    gateway.receive(find, now);
+
+    Bytes first, second;
+    assert(gateway.next(first, now) && get(first, 46, 4) == 0xffff8100);
+    assert(gateway.next(second, now + 3ms) && get(second, 46, 4) == 0x20008001 &&
+           get(second, 40, 2) == 50101);
+    assert(someip_e2e_p07_valid(std::span(second).subspan(62), 0x20008001));
+
+    // Control answers keep their FIFO order; the new endpoint's initial event follows its ACK.
+    std::vector<unsigned> discovery;
+    bool new_endpoint_event = false;
+
+    for (const auto &frame : drain(gateway, now + 6ms)) {
+        const auto message = udp_payload(frame);
+
+        if (get(message, 0, 4) == 0xffff8100) {
+            discovery.push_back(message[24] == 7 ? 7 : message[16] == 0xc0 ? 1 : 0);
+        } else if (get(frame, 40, 2) == 50102) {
+            assert(!new_endpoint_event && discovery.size() >= 240 && discovery[239] == 7);
+            new_endpoint_event = true;
+        }
+    }
+
+    std::vector<unsigned> expected(239, 1);
+    expected.insert(expected.end(), {7, 1, 0});
+    assert(discovery == expected && new_endpoint_event);
 }
 
 void cyclic_offer_load(const SomeipService &driving) {
@@ -337,6 +396,7 @@ int main() try {
 
     assert(someip_contract(someip_contract_json(contract)).services.size() == 2);
     pending_notification_freshness(contract.services.front());
+    queued_discovery_fairness(contract.services.front());
     cyclic_offer_load(contract.services.front());
     SomeipGateway gateway(contract);
     auto now = SomeipGateway::Clock::now();
