@@ -194,9 +194,7 @@ std::optional<std::vector<std::string>> android_persisted_home_role_holders(std:
 }
 
 namespace {
-constexpr int home_role_memory_ms = 30000, home_role_disk_ms = 60000;
-const std::filesystem::path home_role_file =
-        "/data/misc_de/0/apexdata/com.android.permission/roles.xml";
+constexpr int home_role_cold_ms = 60000;
 
 std::string joined_holders(const std::vector<std::string> &holders) {
     std::string result;
@@ -217,58 +215,89 @@ void android_candidate_home_role(
         return;
     }
 
-    std::vector<std::string> holders;
-    const auto holder_ready = [&] {
-        holders = android_home_role_holders(shell({"dumpsys", "role"}));
+    // The stock API 30 su domain cannot find role_service. PackageManager makes the
+    // RoleManager request in system_server and prints Success only after its callback.
+    const auto result = shell({"cmd", "package", "set-home-activity", "--user", "0", package});
 
-        return holders == std::vector<std::string>{package};
-    };
-
-    if (poll(holder_ready, home_role_memory_ms)) {
-        logging::write(logging::Level::debug, "prepare", "HOME role holder follows the preference",
-                       {{"package", package}});
-
-        return;
+    if (trim(result) != "Success") {
+        throw VoyemuError("HOME_NOT_PERSISTED", "HOME role request was not acknowledged");
     }
 
-    logging::write(logging::Level::debug, "prepare", "HOME role holder differs, adding it",
-                   {{"package", package}, {"holders", joined_holders(holders)}});
-    shell({"cmd", "role", "add-role-holder", "--user", "0", "android.app.role.HOME", package});
-
-    if (!poll(holder_ready, home_role_memory_ms)) {
-        throw VoyemuError("HOME_NOT_PERSISTED",
-                          "HOME role holder differs: " + joined_holders(holders));
-    }
-
-    logging::write(logging::Level::debug, "prepare", "HOME role holder added",
+    (void)poll;
+    logging::write(logging::Level::debug, "prepare", "HOME role request acknowledged",
                    {{"package", package}});
 }
 
-void android_candidate_home_role_persisted(
-        unsigned api, const std::string &package,
+Json android_candidate_home_role_persisted(
+        unsigned api, const std::string &package, const std::string &component,
+        const std::string &previous_boot,
         const std::function<std::string(const std::vector<std::string> &)> &shell,
         const AndroidCandidatePoll &poll) {
     if (api < 30) {
-        return;
+        return nullptr;
     }
 
-    std::optional<std::vector<std::string>> holders;
+    const auto boot = shell({"cat", "/proc/sys/kernel/random/boot_id"});
+    const std::regex boot_id("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+
+    if (!std::regex_match(previous_boot, boot_id) || !std::regex_match(boot, boot_id) ||
+        boot == previous_boot || shell({"id", "-u"}) != "2000" ||
+        shell({"id", "-Z"}) != "u:r:shell:s0") {
+        throw VoyemuError("HOME_NOT_PERSISTED", "HOME persistence requires a new stock shell boot");
+    }
+
+    std::vector<std::string> holders;
+    std::string resolved, activity;
 
     if (!poll(
                 [&] {
-                    holders = android_persisted_home_role_holders(
-                            shell({"cat", home_role_file.generic_string()}));
+                    // Read the real user 0 RoleManager state, not a resolver's priority fallback.
+                    std::string user_dump;
+                    bool user_zero = false;
 
-                    return holders == std::vector<std::string>{package};
+                    for (const auto &line : lines(shell({"dumpsys", "role"}))) {
+                        const auto field = trim(line);
+
+                        if (field.starts_with("user_id=")) {
+                            if (user_zero) {
+                                break;
+                            }
+
+                            user_zero = field == "user_id=0";
+                        } else if (user_zero) {
+                            user_dump += line + "\n";
+                        }
+                    }
+
+                    holders = android_home_role_holders(user_dump);
+                    resolved = trim(shell({"cmd", "package", "resolve-activity", "--brief",
+                                           "--user", "0", "-a", "android.intent.action.MAIN", "-c",
+                                           "android.intent.category.HOME"}));
+
+                    activity = resolved_home_component(resolved, package).value_or(std::string{});
+
+                    return holders == std::vector<std::string>{package} && !activity.empty() &&
+                           activity == expanded(component) &&
+                           shell({"cat", "/proc/sys/kernel/random/boot_id"}) == boot &&
+                           shell({"id", "-u"}) == "2000" && shell({"id", "-Z"}) == "u:r:shell:s0";
                 },
-                home_role_disk_ms)) {
-        throw VoyemuError("HOME_NOT_PERSISTED",
-                          "persisted HOME role holder differs: " +
-                                  (holders ? joined_holders(*holders) : "no HOME role"));
+                home_role_cold_ms)) {
+        throw VoyemuError("HOME_NOT_PERSISTED", "cold HOME role/activity differs: " +
+                                                        joined_holders(holders) + "; " + resolved);
     }
 
-    logging::write(logging::Level::debug, "prepare", "HOME role holder persisted",
-                   {{"package", package}});
+    return {{"id", "home-role-persistence"},
+            {"method", "cold-role-manager"},
+            {"previous_boot_id", previous_boot},
+            {"boot_id", boot},
+            {"user", 0},
+            {"uid", 2000},
+            {"context", "u:r:shell:s0"},
+            {"role_holders", holders},
+            {"home_activity", activity},
+            {"home_resolver_output", resolved},
+            {"expected_home_activity", expanded(component)},
+            {"passed", true}};
 }
 
 bool android_candidate_package_settings_flushed(const std::string &xml, const Json &config,

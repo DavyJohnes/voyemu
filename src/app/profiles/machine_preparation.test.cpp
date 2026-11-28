@@ -2497,195 +2497,124 @@ static void qinggan09_home_launcher_crash_fixture() {
     check(android_candidate_home_priorities_ready(wanted, declared));
 }
 
-// A guest of API 30 that keeps HOME in two stores: PackageManager persists the preferred HOME
-// activity, RoleManager the HOME role holder, each asynchronously. A reboot restores both from
-// disk, and the first default role grant after it, which a package change starts, sets the
-// preferred activity to the role holder. Each guest command is one tick of the guest clock.
-struct HomeRoleGuest {
-    std::string preferred = "com.android.launcher3", preferred_disk = "com.android.launcher3",
-                role = "com.android.launcher3", role_disk = "com.android.launcher3";
-    // Ticks after set-home-activity until the request reaches RoleManager (negative: never),
-    // and ticks until RoleManager writes roles.xml after its holder changes (negative: never).
-    int role_lag = 2, disk_lag = 4;
-    bool add_effective = true;
-    unsigned tick = 0, adds = 0;
-    std::optional<unsigned> role_at, disk_at;
-    std::string requested;
-
-    void advance() {
-        ++tick;
-
-        if (role_at && tick >= *role_at) {
-            role = requested;
-            role_at.reset();
-
-            if (disk_lag >= 0) {
-                disk_at = tick + static_cast<unsigned>(disk_lag);
-            }
-        }
-
-        if (disk_at && tick >= *disk_at) {
-            role_disk = role;
-            disk_at.reset();
-        }
-
-        preferred_disk = preferred;
-    }
-
-    std::string shell(const std::vector<std::string> &command) {
-        advance();
-
-        if (command.size() == 6 && command[2] == "set-home-activity") {
-            preferred = command[5].substr(0, command[5].find('/'));
-            requested = preferred;
-
-            if (role_lag >= 0) {
-                role_at = tick + static_cast<unsigned>(role_lag);
-            }
-
-            return "Success";
-        }
-
-        if (command == std::vector<std::string>{"dumpsys", "role"}) {
-            return "ROLE MANAGER STATE (dumpsys role)\n  user_states={\n    user_id=0\n    "
-                   "roles={\n      {\n        name=android.app.role.ASSISTANT\n      }\n      "
-                   "{\n        name=android.app.role.HOME\n        holders=" +
-                   role + "\n      }\n    }\n  }\n";
-        }
-
-        if (command.size() == 7 && command[1] == "role" && command[2] == "add-role-holder") {
-            ++adds;
-
-            if (add_effective) {
-                requested = command[6];
-                role_at = tick;
-                advance();
-            }
-
-            return {};
-        }
-
-        if (command.size() == 2 && command[0] == "cat") {
-            return "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>\n<roles version=\"-1\" "
-                   "packagesHash=\"00\">\n  <role name=\"android.app.role.ASSISTANT\" />\n  "
-                   "<role name=\"android.app.role.HOME\">\n    <holder name=\"" +
-                   role_disk + "\" />\n  </role>\n</roles>\n";
-        }
-
-        throw std::runtime_error("unexpected guest command");
-    }
-
-    // Reboot, then the first default role grant of the new boot.
-    void reboot_and_grant() {
-        preferred = preferred_disk;
-        role = role_disk;
-        role_at.reset();
-        disk_at.reset();
-        preferred = preferred_disk = role;
-    }
-};
-
 static void home_role_fixture() {
-    const std::string launcher = "com.voyah.os.carlauncher",
-                      component = launcher + "/com.voyah.os.carlauncher.LauncherActivityMain";
-
-    check(android_home_role_holders("        name=android.app.role.HOME\n        holders=a.b, c.d\n"
-                                    "      }\n        name=android.app.role.SMS\n"
-                                    "        holders=e.f\n") ==
-                  std::vector<std::string>{"a.b", "c.d"} &&
-          android_home_role_holders("        name=android.app.role.HOME\n      }\n").empty() &&
-          android_home_role_holders("name=android.app.role.HOME_EXTRA\nholders=a.b\n").empty());
-    check(android_persisted_home_role_holders("<role name=\"android.app.role.HOME\" />") ==
-                  std::vector<std::string>{} &&
-          !android_persisted_home_role_holders("<role name=\"android.app.role.SMS\" />") &&
-          android_persisted_home_role_holders(
-                  "<role name=\"android.app.role.HOME\">\n<holder name=\"a.b\" />\n</role>") ==
-                  std::vector<std::string>{"a.b"});
-
-    // Preparation as it runs: set HOME, wait for its holder, then for both persisted stores,
-    // reboot.
-    const auto prepare = [&](HomeRoleGuest &guest, unsigned api) {
-        const auto shell = [&](const std::vector<std::string> &command) {
-            return guest.shell(command);
-        };
-        const AndroidCandidatePoll poll = [&](const std::function<bool()> &ready, int timeout) {
-            for (int i = 0; i < timeout / 250; ++i) {
-                if (ready()) {
-                    return true;
-                }
-
-                guest.advance();
-            }
-
-            return false;
-        };
-        shell({"cmd", "package", "set-home-activity", "--user", "0", component});
-        android_candidate_home_role(api, launcher, shell, poll);
-        check(poll(
-                [&] {
-                    return guest.preferred_disk == launcher;
-                },
-                120000));
-        android_candidate_home_role_persisted(api, launcher, shell, poll);
-        guest.reboot_and_grant();
+    const std::string launcher = "com.qinggan.app.launcher",
+                      component = launcher + "/com.qinggan.app.launcher.activity.MainActivity",
+                      previous = "11111111-1111-4111-8111-111111111111",
+                      cold = "22222222-2222-4222-8222-222222222222",
+                      other = "33333333-3333-4333-8333-333333333333";
+    const AndroidCandidatePoll poll = [](const std::function<bool()> &ready, int) {
+        return ready();
     };
-    const auto rejected = [&](HomeRoleGuest &guest, const std::string &text) {
+
+    check(android_home_role_holders("name=android.app.role.HOME\nholders=a.b, c.d\n}") ==
+          std::vector<std::string>({"a.b", "c.d"}));
+    check(android_home_role_holders("name=android.app.role.HOME_EXTRA\nholders=a.b\n").empty());
+    check(android_persisted_home_role_holders("<role name=\"android.app.role.HOME\" />") ==
+          std::vector<std::string>{});
+
+    for (const std::string reply :
+         {"Success", "Success\n", "", "Error: Failed to set default home."}) {
+        bool accepted = false;
         try {
-            prepare(guest, 30);
-        } catch (const std::exception &error) {
-            return std::string(error.what()) == "HOME_NOT_PERSISTED: " + text;
+            android_candidate_home_role(
+                    30, launcher,
+                    [&](const auto &command) {
+                        check(command ==
+                              std::vector<std::string>({"cmd", "package", "set-home-activity",
+                                                        "--user", "0", launcher}));
+
+                        return reply;
+                    },
+                    poll);
+            accepted = true;
+        } catch (const VoyemuError &error) {
+            check(std::string(error.what()) ==
+                  "HOME_NOT_PERSISTED: HOME role request was not acknowledged");
         }
 
-        return false;
-    };
-
-    // The KLG failure: RoleManager writes roles.xml long after PackageManager writes the preferred
-    // activity, so a reboot right after the preferred activity keeps the old holder on disk.
-    for (const int disk_lag : {0, 4, 40, 200}) {
-        HomeRoleGuest guest;
-        guest.disk_lag = disk_lag;
-        prepare(guest, 30);
-        check(guest.preferred == launcher && guest.role == launcher && guest.adds == 0);
+        check(accepted == reply.starts_with("Success"));
     }
 
-    // A set-home-activity request that never reaches RoleManager gets one idempotent add.
-    HomeRoleGuest lost;
-    lost.role_lag = -1;
-    prepare(lost, 30);
-    check(lost.preferred == launcher && lost.adds == 1);
+    const auto verify = [&](std::string role, std::string resolved, std::string boot,
+                            std::string uid, std::string context, bool crosses_boot,
+                            unsigned user = 0) {
+        unsigned boot_reads = 0;
 
-    HomeRoleGuest refused;
-    refused.role_lag = -1;
-    refused.add_effective = false;
-    check(rejected(refused, "HOME role holder differs: com.android.launcher3") &&
-          refused.adds == 1);
+        return android_candidate_home_role_persisted(
+                30, launcher, component, previous,
+                [&](const std::vector<std::string> &command) {
+                    if (command ==
+                        std::vector<std::string>{"cat", "/proc/sys/kernel/random/boot_id"}) {
+                        return crosses_boot && ++boot_reads > 1 ? other : boot;
+                    }
 
-    HomeRoleGuest unwritten;
-    unwritten.disk_lag = -1;
-    check(rejected(unwritten, "persisted HOME role holder differs: com.android.launcher3"));
+                    if (command == std::vector<std::string>{"id", "-u"}) {
+                        return uid;
+                    }
 
-    // API 28 has no RoleManager; the HOME steps send no guest command there.
+                    if (command == std::vector<std::string>{"id", "-Z"}) {
+                        return context;
+                    }
+
+                    if (command == std::vector<std::string>{"dumpsys", "role"}) {
+                        return "user_id=" + std::to_string(user) +
+                               "\nname=android.app.role.HOME\nholders=" + role + "\n}\n";
+                    }
+
+                    check(command == std::vector<std::string>({"cmd", "package", "resolve-activity",
+                                                               "--brief", "--user", "0", "-a",
+                                                               "android.intent.action.MAIN", "-c",
+                                                               "android.intent.category.HOME"}));
+
+                    return resolved;
+                },
+                poll);
+    };
+    const auto valid = verify(launcher, component, cold, "2000", "u:r:shell:s0", false);
+    check(valid.at("passed") == true && valid.at("boot_id") == cold &&
+          valid.at("previous_boot_id") == previous &&
+          valid.at("role_holders") == Json::array({launcher}));
+
+    // Exact --brief output retained from R6: metadata precedes the one resolved component.
+    const std::string r6_resolver =
+            "priority=100 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\n"
+            "com.qinggan.app.launcher/.activity.MainActivity";
+    const auto actual = verify(launcher, r6_resolver, cold, "2000", "u:r:shell:s0", false);
+    check(actual.at("passed") == true && actual.at("home_activity") == component);
+
+    // A correct resolver result is insufficient: it can be only the highest-priority fallback.
+    for (unsigned failure = 0; failure < 11; ++failure) {
+        bool rejected = false;
+        try {
+            verify(failure == 0   ? ""
+                   : failure == 1 ? "com.android.launcher3"
+                                  : launcher,
+                   failure == 2    ? "com.android.launcher3/.Launcher"
+                   : failure == 10 ? component + "\n" + launcher + "/.activity.OtherActivity"
+                                   : component,
+                   failure == 3   ? previous
+                   : failure == 4 ? ""
+                                  : cold,
+                   failure == 5 ? "0" : "2000", failure == 6 ? "u:r:su:s0" : "u:r:shell:s0",
+                   failure == 7, failure == 8 ? 10 : 0);
+        } catch (const std::exception &error) {
+            rejected = std::string(error.what()).starts_with("HOME_NOT_PERSISTED:");
+        }
+
+        // Case 9 is the positive control for all the individual negative mutations above.
+        check(rejected == (failure != 9));
+    }
+
     unsigned commands = 0;
-    android_candidate_home_role(
-            28, launcher,
-            [&](const std::vector<std::string> &) {
-                ++commands;
+    const auto no_command = [&](const std::vector<std::string> &) {
+        ++commands;
 
-                return std::string{};
-            },
-            [](const std::function<bool()> &, int) {
-                return false;
-            });
-    android_candidate_home_role_persisted(
-            28, launcher,
-            [&](const std::vector<std::string> &) {
-                ++commands;
-
-                return std::string{};
-            },
-            [](const std::function<bool()> &, int) {
-                return false;
-            });
+        return std::string{};
+    };
+    android_candidate_home_role(28, launcher, no_command, poll);
+    check(android_candidate_home_role_persisted(28, launcher, component, previous, no_command, poll)
+                  .is_null());
     check(commands == 0);
 }
 

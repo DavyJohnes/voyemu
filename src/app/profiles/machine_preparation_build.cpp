@@ -1027,7 +1027,7 @@ Json build_android_candidate(const std::filesystem::path &root,
             destination / ".owner.json",
             {{"kind", "android-candidate"}, {"token", owner}, {"profile", request.profile}});
     Json checks = Json::array();
-    std::string verification_boot_id;
+    std::string verification_boot_id, home_persistence_boot_id;
     unsigned verification_boots = 0;
     try {
         const auto scratch_bytes = android_candidate_overlay_scratch_bytes(profile, system_payload);
@@ -1331,21 +1331,12 @@ Json build_android_candidate(const std::filesystem::path &root,
                 },
                 120000, "PackageManager settings flush");
 
-        if (profile.value("configure", Json::object()).contains("home")) {
-            android_candidate_home_role_persisted(
-                    android_candidate_api(profile),
-                    profile.at("configure").at("home").get<std::string>(),
-                    [&](const auto &command) {
-                        return candidate.shell(command);
-                    },
-                    candidate.home_role_poll("persisted HOME role holder"));
-        }
-
         candidate.shell({"sync"});
         configure_settings(
                 candidate,
                 profile.value("configure", Json::object()).value("settings", Json::object()), true);
         candidate.shell({"sync"});
+        std::string home_before_cold_boot;
         candidate.reboot();
         android_candidate_home_reboot_checkpoints(
                 android_candidate_api(profile),
@@ -1421,9 +1412,30 @@ Json build_android_candidate(const std::filesystem::path &root,
                                                     {"result", verified}});
                     }
 
+                    home_before_cold_boot =
+                            candidate.shell({"cat", "/proc/sys/kernel/random/boot_id"});
                     candidate.stop();
                     candidate.boot(profile);
                 });
+
+        if (android_candidate_api(profile) >= 30 &&
+            profile.value("configure", Json::object()).contains("home")) {
+            // The existing stop/boot above leaves stock shell adbd. Do not assign HOME or root
+            // before the authoritative post-boot readback proves that its holder survived.
+            const auto component = home_component(candidate, profile.at("configure"), false);
+            const auto home_check = android_candidate_home_role_persisted(
+                    android_candidate_api(profile),
+                    profile.at("configure").at("home").get<std::string>(), component,
+                    home_before_cold_boot,
+                    [&](const auto &command) {
+                        return candidate.shell(command);
+                    },
+                    candidate.home_role_poll("cold HOME role persistence"));
+            home_persistence_boot_id = home_check.at("boot_id").get<std::string>();
+            write_private_json(candidate.stage / "home-persistence-after-cold.json", home_check);
+            checks.push_back(home_check);
+        }
+
         wake_displays(candidate, profile);
         candidate.phase("cold-verification");
 
@@ -1474,6 +1486,11 @@ Json build_android_candidate(const std::filesystem::path &root,
 
         candidate.root_adbd();
         verification_boot_id = candidate.shell({"cat", "/proc/sys/kernel/random/boot_id"});
+
+        if (!home_persistence_boot_id.empty()) {
+            record_cold_check(checks, "home-role-persistence-boot", verification_boot_id,
+                              home_persistence_boot_id);
+        }
 
         // The cold guest boots with the vbmeta digest of the machine; dm-verity stays disabled
         // since the first remount, which leaves the verified boot state orange.

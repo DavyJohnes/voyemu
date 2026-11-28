@@ -128,21 +128,21 @@ std::optional<std::vector<std::string>> android_persisted_home_role_holders(std:
 // The polled check of a candidate step: true once check passes, false when the time ends.
 using AndroidCandidatePoll =
         std::function<bool(const std::function<bool()> &check, int timeout_ms)>;
-// Makes package the HOME role holder in memory after set-home-activity requested it: waits for
-// the request to reach RoleManager and, when it does not, adds the holder once with
-// `cmd role add-role-holder`, which is idempotent. Throws HOME_NOT_PERSISTED when the holder
-// still differs.
+// Requests HOME through PackageManager, whose Success acknowledges RoleManager's callback.
+// The private roles.xml cannot be read from the stock shell, su or ADB sync domains.
 void android_candidate_home_role(
         unsigned api, const std::string &package,
         const std::function<std::string(const std::vector<std::string> &)> &shell,
         const AndroidCandidatePoll &poll);
-// Before the reboot that makes the guest state cold: waits until roles.xml names package as the
-// only HOME holder, so that a grant after the reboot keeps the preferred activity. Throws
-// HOME_NOT_PERSISTED when it does not.
-void android_candidate_home_role_persisted(
-        unsigned api, const std::string &package,
+// After a real cold boot and before root or HOME assignment: verifies a new boot ID, stock shell,
+// exact user 0 RoleManager holder and exact HOME activity. Returns the publication receipt check.
+// A resolver fallback without the role holder fails HOME_NOT_PERSISTED.
+Json android_candidate_home_role_persisted(
+        unsigned api, const std::string &package, const std::string &component,
+        const std::string &previous_boot,
         const std::function<std::string(const std::vector<std::string> &)> &shell,
         const AndroidCandidatePoll &poll);
+
 bool android_candidate_package_settings_flushed(
         const std::string &xml, const Json &configure,
         const std::optional<std::string> &home_query = std::nullopt);
