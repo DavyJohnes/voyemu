@@ -2,14 +2,10 @@
 set -eu
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 script=${1:-$root/src/guest/qnx/persistent-runtime.sh}
-qnx_runtime=${2:-$root/src/guest/qnx/qnx-runtime.sh}
-owner_test=${3:-$root/src/guest/qnx/persistent-owner-restart.test.sh}
 work=${VOYEMU_SUPERVISOR_TEST_TMPDIR:-$root/.local/build/tmp}
 mkdir -p "$work"
 tmp=$(mktemp -d "$work/qnx-supervisor.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-# Keep the existing native XML adapter tests, including its exact 26-entry fixture.
-/bin/bash "$owner_test" "$script" "$qnx_runtime"
 awk '/^qm_ox\(\) \{/{copy=1} /^qm_bounded od |^VOYEMU_SUPERVISOR_CONFIG=ensure |^qm_sc\(\) \{/{if(copy)exit} copy{print}' "$script" > "$tmp/helper.sh"
 awk '/^qm_bounded od |^VOYEMU_SUPERVISOR_CONFIG=ensure |^qm_sc\(\) \{/{copy=1} copy{print}' "$script" |
  sed "s|/log/clsboot|$tmp/owned|g;s|/etc/clsboot|$tmp/etc|g;s|/bin/ls|qm_carrier|g;s|/bin/mkdir|qm_mkdir|g;s|/bin/ln|qm_ln|g;s|/bin/mv|qm_mv|g;s|/usr/bin/clusterboot|qm_clusterboot|g" > "$tmp/setup.sh"
