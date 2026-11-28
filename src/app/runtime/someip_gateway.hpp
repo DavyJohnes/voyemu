@@ -3,7 +3,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
-#include <deque>
+#include <list>
 #include <map>
 #include <optional>
 #include <span>
@@ -61,13 +61,14 @@ public:
     static constexpr std::uint16_t sd_port = 30490, event_port = 30501;
 
     explicit SomeipGateway(SomeipContract contract);
+    SomeipGateway(const SomeipGateway &) = delete;
+    SomeipGateway &operator=(const SomeipGateway &) = delete;
     // A guest frame; frames for other stations are ignored.
     void receive(std::span<const std::uint8_t> frame, Clock::time_point now);
     // The next frame for the guest, if one is due.
     bool next(std::vector<std::uint8_t> &frame, Clock::time_point now);
-    // Raw values of a Passion catalogue state (raw_oem); the wire carries them unchanged and a
-    // changed event is sent at once. Returns the number of changed fields. The E2E header is the
-    // gateway's.
+    // Update the raw Passion catalogue state and schedule notifications for changed events.
+    // Returns the number of changed fields. The gateway adds the E2E header as it emits each event.
     unsigned apply(const Json &state);
     std::size_t subscriptions() const;
 
@@ -78,11 +79,19 @@ private:
         auto operator<=>(const Endpoint &) const = default;
     };
     struct Subscriber {
-        unsigned vlan = 0;
         std::size_t service = 0;
         std::uint16_t eventgroup = 0;
         Endpoint endpoint;
         Clock::time_point expires;
+    };
+    struct Notification {
+        std::size_t service, event;
+        Endpoint endpoint;
+        auto operator<=>(const Notification &) const = default;
+    };
+    struct PendingFrame {
+        std::vector<std::uint8_t> bytes;
+        std::optional<Notification> notification;
     };
     struct Station {
         std::array<std::uint8_t, 6> mac{};
@@ -93,7 +102,8 @@ private:
     std::map<std::pair<std::size_t, std::size_t>, std::uint32_t> counters_;
     std::vector<Subscriber> subscribers_;
     std::map<std::pair<unsigned, std::array<std::uint8_t, 4>>, Station> stations_;
-    std::deque<std::vector<std::uint8_t>> queue_;
+    std::list<PendingFrame> queue_;
+    std::map<Notification, std::list<PendingFrame>::iterator> pending_;
     std::map<unsigned, Clock::time_point> next_offer_;
     // Services another station offers, until its offer expires.
     std::map<std::size_t, Clock::time_point> yielded_;
@@ -113,6 +123,16 @@ private:
                  bool unicast);
     void offer(unsigned vlan, std::span<const std::size_t> services,
                const std::array<std::uint8_t, 4> &destination, std::uint16_t port, bool unicast);
-    void notify(const Subscriber &subscriber);
+    void notify(const Subscriber &subscriber, bool after_ack = false);
+    bool subscribed(const Notification &notification, Clock::time_point now) const;
+    void expire_subscriptions(Clock::time_point now);
+    void discard_inactive_notifications(Clock::time_point now);
+    std::list<PendingFrame>::iterator enqueue(PendingFrame frame);
+    void pop_front();
+    std::vector<std::uint8_t> notification_frame(const Notification &notification);
+    std::vector<std::uint8_t> udp_frame(unsigned vlan,
+                                        const std::array<std::uint8_t, 4> &destination,
+                                        std::uint16_t source_port, std::uint16_t port,
+                                        std::span<const std::uint8_t> payload);
 };
 } // namespace voyemu

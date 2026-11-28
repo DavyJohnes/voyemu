@@ -153,6 +153,76 @@ void verify_cyclic_offers(const std::vector<Bytes> &frames, const SomeipContract
     }
 }
 
+void pending_notification_freshness(const SomeipService &driving) {
+    using namespace std::chrono_literals;
+    const auto t0 = SomeipGateway::Clock::time_point{} + 10s;
+    SomeipGateway gateway(SomeipContract{{driving}});
+    verify_cyclic_offers(drain(gateway, t0), SomeipContract{{driving}}, 1);
+
+    Bytes endpoint{0, 9, 4, 0};
+    endpoint.insert(endpoint.end(), guest_ip.begin(), guest_ip.end());
+    endpoint.insert(endpoint.end(), {0, 17});
+    put(endpoint, 50101, 2);
+    const auto subscribe = [&](unsigned ttl, SomeipGateway::Clock::time_point at) {
+        gateway.receive(sd(gateway_ip, entry(0x06, 0x2000, ttl, 0x2000, 1), endpoint), at);
+    };
+    const auto set_speed = [&](unsigned raw) {
+        gateway.apply({{"map_sha256", passion_map_sha256}, {"raw_oem", {{"VehicleSpeed", raw}}}});
+    };
+    const auto verify_speed = [](const Bytes &frame, unsigned value, unsigned counter) {
+        const auto msg = udp_payload(frame);
+        assert(get(msg, 0, 4) == 0x20008001);
+        assert(get(msg, 16 + 12, 4) == counter && get(msg, 16 + 32, 4) == value);
+        assert(someip_e2e_p07_valid(std::span(msg).subspan(16), 0x20008001));
+    };
+
+    // An initial notification still waiting in the queue expires with its subscriber.
+    set_speed(53700);
+    subscribe(1, t0);
+    Bytes first;
+    assert(gateway.next(first, t0) && udp_payload(first)[24] == 7);
+    assert(gateway.subscriptions() == 1);
+    verify_cyclic_offers(drain(gateway, t0 + 1s), SomeipContract{{driving}}, 1);
+    assert(gateway.subscriptions() == 0);
+
+    // Release and re-subscribe at the same endpoint while an older notification is pending.
+    subscribe(5, t0 + 1s);
+    assert(gateway.next(first, t0 + 1s) && udp_payload(first)[24] == 7);
+    subscribe(0, t0 + 1050ms);
+    set_speed(56400);
+    subscribe(5, t0 + 1050ms);
+    auto frames = drain(gateway, t0 + 1050ms);
+    assert(frames.size() == 2 && udp_payload(frames.front())[24] == 7);
+    verify_speed(frames.back(), 56400, 0);
+
+    // Unsent updates supersede each other, and no E2E counter is spent on discarded states.
+    set_speed(53700);
+    set_speed(56400);
+    set_speed(54000);
+    frames = drain(gateway, t0 + 1300ms);
+    assert(frames.size() == 1);
+    verify_speed(frames.front(), 54000, 1);
+
+    // Refresh still acknowledges before the fresh notification of the retained subscription.
+    set_speed(53700);
+    subscribe(5, t0 + 1350ms);
+    frames = drain(gateway, t0 + 1350ms);
+    assert(frames.size() == 2 && udp_payload(frames.front())[24] == 7);
+    verify_speed(frames.back(), 53700, 2);
+
+    // If the cap evicts a pending notification, the next change can schedule the stream again.
+    set_speed(56400);
+
+    for (unsigned i = 0; i < 1024; ++i) {
+        gateway.receive(sd(group, entry(0x00, 0x2000, 3, 0, 0), {}), t0 + 1350ms);
+    }
+
+    set_speed(54000);
+    frames = drain(gateway, t0 + 1350ms);
+    assert(frames.size() == 1024);
+    verify_speed(frames.back(), 54000, 3);
+}
+
 void cyclic_offer_load(const SomeipService &driving) {
     auto fixture = [](unsigned vlan, std::uint16_t id) {
         return SomeipService{.name = "synthetic", .vlan = vlan, .id = id, .minor = 1};
@@ -266,6 +336,7 @@ int main() try {
     };
 
     assert(someip_contract(someip_contract_json(contract)).services.size() == 2);
+    pending_notification_freshness(contract.services.front());
     cyclic_offer_load(contract.services.front());
     SomeipGateway gateway(contract);
     auto now = SomeipGateway::Clock::now();
@@ -362,7 +433,9 @@ int main() try {
     // lives, and keeps its other services.
     auto later = now + std::chrono::seconds(7);
     gateway.receive(sd(gateway_ip, entry(0x06, 0x2000, 30, 0x2000, 1), endpoint), later);
-    assert(drain(gateway, later).size() == 5 && gateway.subscriptions() == 1);
+    frames = drain(gateway, later);
+    assert(frames.size() == 4 && gateway.subscriptions() == 1);
+    assert(udp_payload(frames[0])[24] == 7 && get(udp_payload(frames[1]), 0, 4) == 0x20008001);
     gateway.receive(sd(group, entry(0x01, 0x2000, 3, 0, 1), endpoint), later);
     assert(gateway.subscriptions() == 0);
     frames = drain(gateway, later + std::chrono::seconds(1));

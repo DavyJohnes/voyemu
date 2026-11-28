@@ -10,6 +10,7 @@ constexpr Address sd_group{239, 5, 1, 2};
 constexpr std::uint32_t ttl_seconds = 5;
 constexpr auto offer_period = std::chrono::seconds(1);
 constexpr auto event_period = std::chrono::milliseconds(200);
+constexpr std::size_t max_pending_frames = 1024;
 // IPv4 MTU minus IP, UDP, SOME/IP and SD headers and one IPv4 UDP endpoint option.
 constexpr std::size_t offer_entry_bytes = 16;
 constexpr std::size_t max_offer_entries = (1500 - (20 + 8 + 16 + 12 + 12)) / offer_entry_bytes;
@@ -310,7 +311,7 @@ void SomeipGateway::receive(std::span<const std::uint8_t> frame, Clock::time_poi
             out.insert(out.end(), own.begin(), own.end());
             out.insert(out.end(), source.begin(), source.end());
             out.insert(out.end(), sender.begin(), sender.end());
-            queue_.push_back(std::move(out));
+            enqueue({std::move(out), std::nullopt});
         }
 
         return;
@@ -406,6 +407,7 @@ void SomeipGateway::sd(unsigned vlan, const Address &source, std::uint16_t port,
     const auto options =
             body.subspan(12 + entries_bytes,
                          std::min<std::size_t>(options_bytes, body.size() - 12 - entries_bytes));
+    expire_subscriptions(now);
     auto endpoint = [&](unsigned index, unsigned count) {
         std::optional<Endpoint> found;
         std::size_t at = 0;
@@ -446,9 +448,12 @@ void SomeipGateway::sd(unsigned vlan, const Address &source, std::uint16_t port,
                     yielded_.erase(s);
                 } else {
                     yielded_[s] = now + std::chrono::seconds(ttl);
-                    std::erase_if(subscribers_, [&](const Subscriber &item) {
-                        return item.service == s;
-                    });
+
+                    if (std::erase_if(subscribers_, [&](const Subscriber &item) {
+                            return item.service == s;
+                        })) {
+                        discard_inactive_notifications(now);
+                    }
                 }
             } else if (yielded(s, now)) {
                 continue;
@@ -457,10 +462,11 @@ void SomeipGateway::sd(unsigned vlan, const Address &source, std::uint16_t port,
             } else if (type == 0x06) {
                 const auto group = static_cast<std::uint16_t>(get(entry, 14, 2));
                 const auto client = endpoint(entry[1], entry[3] >> 4);
-                std::erase_if(subscribers_, [&](const Subscriber &item) {
-                    return item.service == s && item.eventgroup == group && client &&
-                           item.endpoint == *client;
-                });
+                const auto previous = std::find_if(
+                        subscribers_.begin(), subscribers_.end(), [&](const Subscriber &item) {
+                            return item.service == s && item.eventgroup == group && client &&
+                                   item.endpoint == *client;
+                        });
                 bool known = false;
 
                 for (const auto &event : service.events) {
@@ -469,6 +475,11 @@ void SomeipGateway::sd(unsigned vlan, const Address &source, std::uint16_t port,
                 }
 
                 if (ttl == 0) {
+                    if (previous != subscribers_.end()) {
+                        subscribers_.erase(previous);
+                        discard_inactive_notifications(now);
+                    }
+
                     continue;
                 }
 
@@ -484,9 +495,15 @@ void SomeipGateway::sd(unsigned vlan, const Address &source, std::uint16_t port,
                 send_sd(vlan, source, port, ack, {}, true);
 
                 if (known && client) {
-                    subscribers_.push_back(
-                            {vlan, s, group, *client, now + std::chrono::seconds(ttl)});
-                    notify(subscribers_.back());
+                    const Subscriber renewed{s, group, *client, now + std::chrono::seconds(ttl)};
+
+                    if (previous == subscribers_.end()) {
+                        subscribers_.push_back(renewed);
+                    } else {
+                        *previous = renewed;
+                    }
+
+                    notify(renewed, true);
                 }
             }
         }
@@ -531,33 +548,112 @@ void SomeipGateway::send_sd(unsigned vlan, const Address &destination, std::uint
              someip(0xffff, 0x8100, 0, next_session(sd_session_), 1, 0x02, 0x00, body));
 }
 
-void SomeipGateway::notify(const Subscriber &subscriber) {
+bool SomeipGateway::subscribed(const Notification &notification, Clock::time_point now) const {
+    const auto &groups =
+            contract_.services[notification.service].events[notification.event].eventgroups;
+
+    return std::any_of(subscribers_.begin(), subscribers_.end(), [&](const Subscriber &sub) {
+        return sub.service == notification.service && sub.endpoint == notification.endpoint &&
+               sub.expires > now &&
+               std::find(groups.begin(), groups.end(), sub.eventgroup) != groups.end();
+    });
+}
+
+void SomeipGateway::expire_subscriptions(Clock::time_point now) {
+    if (std::erase_if(subscribers_, [&](const Subscriber &item) {
+            return item.expires <= now;
+        })) {
+        discard_inactive_notifications(now);
+    }
+}
+
+void SomeipGateway::discard_inactive_notifications(Clock::time_point now) {
+    std::erase_if(pending_, [&](const auto &entry) {
+        if (subscribed(entry.first, now)) {
+            return false;
+        }
+
+        queue_.erase(entry.second);
+
+        return true;
+    });
+}
+
+std::list<SomeipGateway::PendingFrame>::iterator SomeipGateway::enqueue(PendingFrame frame) {
+    if (queue_.size() >= max_pending_frames) {
+        pop_front();
+    }
+
+    return queue_.insert(queue_.end(), std::move(frame));
+}
+
+void SomeipGateway::pop_front() {
+    if (const auto &notification = queue_.front().notification) {
+        pending_.erase(*notification);
+    }
+
+    queue_.pop_front();
+}
+
+void SomeipGateway::notify(const Subscriber &subscriber, bool after_ack) {
     const auto &service = contract_.services[subscriber.service];
 
     for (std::size_t e = 0; e < service.events.size(); ++e) {
-        const auto &event = service.events[e];
+        const auto &groups = service.events[e].eventgroups;
 
-        if (std::find(event.eventgroups.begin(), event.eventgroups.end(), subscriber.eventgroup) ==
-            event.eventgroups.end()) {
+        if (std::find(groups.begin(), groups.end(), subscriber.eventgroup) == groups.end()) {
             continue;
         }
 
-        auto payload = payloads_.at({subscriber.service, e});
+        const Notification notification{subscriber.service, e, subscriber.endpoint};
+        const auto previous = pending_.find(notification);
 
-        if (event.e2e) {
-            auto &counter = counters_[{subscriber.service, e}];
-            counter = someip_e2e_p07_protect(payload, std::uint32_t(service.id) << 16 | event.id,
-                                             counter);
+        if (previous == pending_.end()) {
+            pending_.emplace(notification, enqueue({{}, notification}));
+        } else if (after_ack) {
+            // Keep the initial notification behind the reply that grants or renews it.
+            queue_.splice(queue_.end(), queue_, previous->second);
         }
-
-        send_udp(subscriber.vlan, subscriber.endpoint.ip, event_port, subscriber.endpoint.port,
-                 someip(service.id, event.id, 0, next_session(event_session_), service.major, 0x02,
-                        0x00, payload));
     }
+}
+
+std::vector<std::uint8_t> SomeipGateway::notification_frame(const Notification &notification) {
+    const auto &service = contract_.services[notification.service];
+    const auto &event = service.events[notification.event];
+    const auto key = std::pair{notification.service, notification.event};
+    auto payload = payloads_.at(key);
+    auto *counter = event.e2e ? &counters_[key] : nullptr;
+    const auto next_counter =
+            counter ? someip_e2e_p07_protect(payload, std::uint32_t(service.id) << 16 | event.id,
+                                             *counter)
+                    : 0;
+    auto session = event_session_;
+    auto frame = udp_frame(service.vlan, notification.endpoint.ip, event_port,
+                           notification.endpoint.port,
+                           someip(service.id, event.id, 0, next_session(session), service.major,
+                                  0x02, 0x00, payload));
+
+    if (!frame.empty()) {
+        event_session_ = session;
+
+        if (counter) {
+            *counter = next_counter;
+        }
+    }
+
+    return frame;
 }
 
 void SomeipGateway::send_udp(unsigned vlan, const Address &destination, std::uint16_t source_port,
                              std::uint16_t port, std::span<const std::uint8_t> payload) {
+    if (auto frame = udp_frame(vlan, destination, source_port, port, payload); !frame.empty()) {
+        enqueue({std::move(frame), std::nullopt});
+    }
+}
+
+std::vector<std::uint8_t> SomeipGateway::udp_frame(unsigned vlan, const Address &destination,
+                                                   std::uint16_t source_port, std::uint16_t port,
+                                                   std::span<const std::uint8_t> payload) {
     std::array<std::uint8_t, 6> target{};
 
     if (destination[0] >= 224 && destination[0] <= 239) {
@@ -568,7 +664,7 @@ void SomeipGateway::send_udp(unsigned vlan, const Address &destination, std::uin
         const auto station = stations_.find({vlan, destination});
 
         if (station == stations_.end()) {
-            return;
+            return {};
         }
 
         target = station->second.mac;
@@ -595,20 +691,15 @@ void SomeipGateway::send_udp(unsigned vlan, const Address &destination, std::uin
     put(out, 0, 2);
     out.insert(out.end(), payload.begin(), payload.end());
 
-    // A stalled guest relay keeps only the newest backlog.
-    if (queue_.size() >= 1024) {
-        queue_.pop_front();
+    if (out.size() > 1518) {
+        return {};
     }
 
-    if (out.size() <= 1518) {
-        queue_.push_back(std::move(out));
-    }
+    return out;
 }
 
 bool SomeipGateway::next(std::vector<std::uint8_t> &frame, Clock::time_point now) {
-    std::erase_if(subscribers_, [&](const Subscriber &item) {
-        return item.expires <= now;
-    });
+    expire_subscriptions(now);
     std::erase_if(yielded_, [&](const auto &offer) {
         return offer.second <= now;
     });
@@ -647,13 +738,20 @@ bool SomeipGateway::next(std::vector<std::uint8_t> &frame, Clock::time_point now
         }
     }
 
-    if (queue_.empty()) {
-        return false;
+    while (!queue_.empty()) {
+        const auto notification = queue_.front().notification;
+        frame = std::move(queue_.front().bytes);
+        pop_front();
+
+        if (notification && subscribed(*notification, now)) {
+            frame = notification_frame(*notification);
+        }
+
+        if (!frame.empty()) {
+            return true;
+        }
     }
 
-    frame = std::move(queue_.front());
-    queue_.pop_front();
-
-    return true;
+    return false;
 }
 } // namespace voyemu
