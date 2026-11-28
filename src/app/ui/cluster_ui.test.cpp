@@ -402,7 +402,8 @@ void parsing() {
     check(!parse_unsigned("1x", 8), "partial parse must reject");
     check(parse_unsigned("255", 8) == 255, "maximum raw value");
     check(parse_unsigned("4294967295", 32) == 4294967295ULL, "32bit maximum");
-    check(!parse_unsigned("1", 33), "unsupported width");
+    check(!parse_unsigned("1", 65), "unsupported width");
+    check(!parse_unsigned("18446744073709551616", 64), "64bit overflow must reject");
     check(parse_number("-40.5") == -40.5, "signed fractional semantic value");
     check(!parse_number("nan"), "NaN cannot enter canonical source");
     check(!parse_number("inf"), "infinity cannot enter canonical source");
@@ -5375,6 +5376,112 @@ void profile_limited_controls(const std::filesystem::path &assets) {
     }
 }
 
+void passion_raw_uint64(const std::filesystem::path &assets) {
+    constexpr auto name = "DoorStsService.Notify_f_DoorSts.AllDoorSts.E2E_Header.E2E_CRC";
+    constexpr std::uint64_t beyond_double = 9007199254740993ULL;
+    constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
+    constexpr auto platform = VehicleCatalog::passion;
+    auto canonical = apply_patch(initial_state(platform), {{name, beyond_double}});
+    const auto fields = catalog_json(platform);
+    std::atomic<std::uint64_t> accepted{beyond_double};
+    auto transport = [&](const Json &operation) -> Json {
+        if (operation.at("op") == "patch") {
+            canonical = apply_patch(canonical, operation.at("values"));
+            accepted = canonical.at("raw_oem").at(name).get<std::uint64_t>();
+        }
+
+        return {{"ok", true},
+                {"session_id", "passion-raw-uint64"},
+                {"revision", canonical.at("sequence")},
+                {"state", canonical},
+                {"catalog", fields}};
+    };
+
+    ImGui::CreateContext();
+    try {
+        auto &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        io.ConfigInputTrickleEventQueue = false;
+        io.DeltaTime = 1.f / 60;
+        const auto geometry = view_layout(canonical_ui_scale);
+        io.DisplaySize = ImVec2(geometry.canvas_width, geometry.canvas_height);
+        load_ui_fonts(fonts_directory);
+
+        Options options;
+        options.assets = assets;
+        options.endpoint = "passion-raw-uint64";
+        options.capture_ui = "headless-passion-raw-uint64";
+        options.inspect_panel = 4;
+        options.smoke_seconds = .25;
+        Window window(options, transport);
+        wait(
+                [&] {
+                    return window.client().state().ready;
+                },
+                "Passion catalog must be ready");
+
+        const auto render = [&] {
+            ImGui::NewFrame();
+            window.draw({}, {1002, 360, 308}, {1003, 360, 308}, canonical_ui_scale);
+            ImGui::Render();
+        };
+        const auto field = [&](std::string_view id) -> Json {
+            for (const auto &entry : window.inspection().at("fields")) {
+                if (entry.at("name") == id) {
+                    return entry;
+                }
+            }
+
+            throw std::runtime_error("input is not rendered: " + std::string(id));
+        };
+        const auto click = [&](const Json &rect) {
+            const auto r = rect.get<std::array<float, 4>>();
+            io.AddMousePosEvent(r[0] + 8, r[1] + r[3] / 2);
+            render();
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+            render();
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+            render();
+        };
+
+        render();
+        render();
+        click(field("raw_search").at("rect_points"));
+        io.AddInputCharactersUTF8(name);
+        render();
+        const auto row = field(name);
+        click(row.at("input_rect_points"));
+        auto *input = ImGui::GetInputTextState(row.at("input_id").get<ImGuiID>());
+        check(input, "Passion raw field must receive input focus");
+        check(std::string_view(input->GetText()) == "9007199254740993",
+              "Passion raw editor must display the original integer exactly");
+
+        const auto replace = [&](const char *text, std::uint64_t expected) {
+            input->SelectAll();
+            io.AddInputCharactersUTF8(text);
+            render();
+            wait(
+                    [&] {
+                        return accepted.load() == expected;
+                    },
+                    "Passion raw editor must round-trip the exact integer through Client::patch");
+            wait(
+                    [&] {
+                        return window.client().state().raw.at(name) == expected;
+                    },
+                    "Passion raw editor must receive the accepted integer");
+        };
+        replace("18446744073709551615", maximum);
+        replace("9007199254740993", beyond_double);
+    } catch (...) {
+        ImGui::DestroyContext();
+        throw;
+    }
+
+    ImGui::DestroyContext();
+}
+
 int main(int argc, char **argv) {
     try {
         lifecycle_client_deadlines();
@@ -5401,6 +5508,7 @@ int main(int argc, char **argv) {
         }
 
         fonts_directory = argv[2];
+        passion_raw_uint64(argv[1]);
 
         regions(argv[1]);
         profile_wheel_layout(argv[1]);

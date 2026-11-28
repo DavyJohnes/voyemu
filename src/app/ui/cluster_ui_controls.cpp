@@ -310,7 +310,7 @@ void Window::numeric(const char *label, const std::string &name, double divisor,
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float width = requested_width;
     const float value_x = origin.x;
-    const bool compact = screen_scale_ == canonical_ui_scale;
+    const bool compact = screen_scale_ == canonical_ui_scale, raw_field = section_ == 4;
     const auto field_layout = parameters_layout(0, 0, 0, screen_scale_);
     const bool three_digits = section_ == 3 ||
                               (section_ == 0 && name != "odo" && name != "remain_mileage_e" &&
@@ -334,10 +334,16 @@ void Window::numeric(const char *label, const std::string &name, double divisor,
     // and can draw through to the input frame's right edge, before the separate unit gap.
     const float text_area = input_width - horizontal_padding;
     std::array<char, 128> canonical_text{};
+    const auto quantity = source && !raw_field ? std::optional(*source / divisor + offset)
+                                               : std::nullopt;
 
     if (source && available) {
-        std::snprintf(canonical_text.data(), canonical_text.size(), "%.10g",
-                      *source / divisor + offset);
+        if (raw_field) {
+            std::snprintf(canonical_text.data(), canonical_text.size(), "%llu",
+                          static_cast<unsigned long long>(*source));
+        } else {
+            std::snprintf(canonical_text.data(), canonical_text.size(), "%.10g", *quantity);
+        }
     }
 
     const float text_width =
@@ -431,8 +437,8 @@ void Window::numeric(const char *label, const std::string &name, double divisor,
         }
     }
 
-    if (maximum < 0) {
-        maximum = ((std::uint64_t{1} << bits) - 1) / divisor + offset;
+    if (!raw_field && maximum < 0) {
+        maximum = field_maximum(bits) / divisor + offset;
     }
 
     if (draft.submitted && *draft.submitted == *source && !draft.active) {
@@ -442,12 +448,10 @@ void Window::numeric(const char *label, const std::string &name, double divisor,
     }
 
     if (!draft.active && !draft.dirty) {
-        const double decoded = *source / divisor + offset;
+        draft.text = canonical_text;
 
-        if (!available || decoded < minimum || decoded > maximum) {
+        if (quantity && (*quantity < minimum || *quantity > maximum)) {
             draft.text[0] = '\0';
-        } else {
-            std::snprintf(draft.text.data(), draft.text.size(), "%.10g", decoded);
         }
     }
 
@@ -476,26 +480,30 @@ void Window::numeric(const char *label, const std::string &name, double divisor,
     if (edited) {
         draft.dirty = true;
         draft.submitted.reset();
-        const auto decoded = parse_number(draft.text.data());
-        const double encoded = decoded ? (*decoded - offset) * divisor : -1;
-        const bool valid = decoded && *decoded >= minimum && *decoded <= maximum &&
-                           std::abs(encoded - std::round(encoded)) < 0.000001 &&
-                           std::abs((*decoded - minimum) / step -
-                                    std::round((*decoded - minimum) / step)) < 0.000001;
+        std::optional<std::uint64_t> raw;
 
-        if (!valid) {
-            draft.error = draft.text[0] ? "Диапазон или шаг" : "Введите значение";
-        } else {
-            const auto raw = static_cast<std::uint64_t>(std::llround(encoded));
+        if (raw_field) {
+            raw = parse_unsigned(draft.text.data(), bits);
+        } else if (const auto decoded = parse_number(draft.text.data())) {
+            const double encoded = (*decoded - offset) * divisor;
+            const double steps = (*decoded - minimum) / step;
 
-            if (!concept_raw_allowed(view_.platform, name, raw)) {
-                draft.error = "Ограничение профиля";
-            } else if (client_.patch({{name, raw}})) {
-                draft.submitted = raw;
-                draft.error.clear();
-            } else {
-                draft.error = "Нет соединения";
+            if (*decoded >= minimum && *decoded <= maximum &&
+                std::abs(encoded - std::round(encoded)) < 0.000001 &&
+                std::abs(steps - std::round(steps)) < 0.000001) {
+                raw = static_cast<std::uint64_t>(std::llround(encoded));
             }
+        }
+
+        if (!raw) {
+            draft.error = draft.text[0] ? "Диапазон или шаг" : "Введите значение";
+        } else if (!concept_raw_allowed(view_.platform, name, *raw)) {
+            draft.error = "Ограничение профиля";
+        } else if (client_.patch({{name, *raw}})) {
+            draft.submitted = *raw;
+            draft.error.clear();
+        } else {
+            draft.error = "Нет соединения";
         }
     }
 

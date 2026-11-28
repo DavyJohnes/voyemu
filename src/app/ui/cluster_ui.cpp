@@ -259,7 +259,7 @@ std::string screens_window_title(const Options &options, std::string_view screen
 }
 
 std::optional<std::uint64_t> parse_unsigned(std::string_view text, unsigned width) {
-    if (text.empty() || width < 1 || width > 32) {
+    if (text.empty() || width < 1 || width > 64) {
         return std::nullopt;
     }
 
@@ -267,7 +267,7 @@ std::optional<std::uint64_t> parse_unsigned(std::string_view text, unsigned widt
     const auto converted = std::from_chars(text.data(), text.data() + text.size(), result);
 
     if (converted.ec != std::errc{} || converted.ptr != text.data() + text.size() ||
-        result > ((std::uint64_t{1} << width) - 1)) {
+        result > field_maximum(width)) {
         return std::nullopt;
     }
 
@@ -545,7 +545,7 @@ bool Client::patch(const Json &values) {
 
     for (const auto &[name, value] : values.items()) {
         if (!state_.raw.contains(name) || event_name(name) || !value.is_number_integer() ||
-            value.get<std::int64_t>() < 0) {
+            (!value.is_number_unsigned() && value.get<std::int64_t>() < 0)) {
             return false;
         }
     }
