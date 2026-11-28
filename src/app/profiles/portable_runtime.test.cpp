@@ -31,6 +31,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <thread>
 #ifdef _WIN32
 #include "wine_native_backend_windows.hpp"
 #ifndef NOMINMAX
@@ -469,7 +470,8 @@ Json resource_fixture(const std::filesystem::path &seed) {
     return resources;
 }
 
-void observer_configuration_checks(const std::filesystem::path &stage, bool a9 = false) {
+void observer_configuration_checks(const std::filesystem::path &stage, bool a9 = false,
+                                   const std::filesystem::path &lock_test_program = {}) {
     const auto root = stage / (a9 ? "observer-refresh-a9" : "observer-refresh"),
                seed = root / "machines/current";
     const std::string profile = a9 ? "free-09-chinese-20260106-6.0.3"
@@ -535,6 +537,52 @@ void observer_configuration_checks(const std::filesystem::path &stage, bool a9 =
 
         return descriptor;
     };
+
+    if (!lock_test_program.empty()) {
+        const auto ready = stage / "observer-ready";
+        ProcessSpec spec;
+        spec.executable = lock_test_program;
+        spec.arguments = {"--hold-observer-publication",
+                          root.string(),
+                          profile,
+                          machine,
+                          seed.string(),
+                          ready.string()};
+        spec.directory = stage;
+        auto child = ChildProcess::launch(spec);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+
+        while (child.alive() && !std::filesystem::exists(ready) &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+
+        check(child.alive() && std::filesystem::exists(ready),
+              "observer publication did not acquire its locks");
+        bool busy = false;
+        try {
+            refresh_machine_ui_observer(root, profile, selected_machine, seed, prepare);
+        } catch (const std::exception &error) {
+            busy = std::string_view(error.what()).starts_with("SESSION_LOCK:");
+        }
+
+        check(busy && prepares == 0 &&
+                      sha256_file(seed / "runtime.json") ==
+                              activation.at("manifest_sha256").get<std::string>(),
+              "a second observer publication entered while the owner was alive");
+        child.terminate(0);
+        check(!child.alive(), "observer publication owner did not terminate");
+
+        const auto result = refresh_machine_ui_observer(root, profile, selected_machine, seed,
+                                                        prepare);
+        check(result.at("guest_started") == false && prepares == 1 &&
+                      sha256_file(seed / "observer/classes.dex") ==
+                              descriptor.at("sha256").get<std::string>(),
+              "observer publication did not recover after the abandoned lock");
+
+        return;
+    }
+
     auto denied = [&](std::string_view selected = std::string_view{}) {
         const auto old = prepares;
         const auto activation = read_private_json_bytes(scoped / "activation.json");
@@ -2462,6 +2510,34 @@ void qinggan11_development_activation_checks(const std::filesystem::path &root,
 int main(int argc, char **argv) {
     try {
         const std::string_view option = argc == 2 ? argv[1] : "";
+
+        if (argc == 7 && std::string_view(argv[1]) == "--hold-observer-publication") {
+            refresh_machine_ui_observer(argv[2], argv[3], machine_identity(argv[3], argv[4]),
+                                        argv[5], [&]() -> Json {
+                                            put(argv[6], "locked");
+                                            std::this_thread::sleep_for(std::chrono::seconds(20));
+                                            throw std::runtime_error("observer lock test deadline");
+                                        });
+
+            return 1;
+        }
+
+        if (option == "--observer-publication-lock") {
+            const auto root = std::filesystem::canonical(std::filesystem::current_path()) /
+                              ".local/build/tmp" / ("observer-lock-" + random_token());
+            ensure_private_directory(root);
+            struct Cleanup {
+                std::filesystem::path path;
+
+                ~Cleanup() {
+                    std::error_code error;
+                    std::filesystem::remove_all(path, error);
+                }
+            } cleanup{root};
+            observer_configuration_checks(root, true, std::filesystem::canonical(argv[0]));
+
+            return 0;
+        }
 
         if (option == "--vbmeta-boot-pins-only" || option == "--vbmeta-publication-only") {
             const auto root = std::filesystem::canonical(std::filesystem::current_path()) /
@@ -6876,6 +6952,8 @@ int main(int argc, char **argv) {
         host.pins[new_dex.string()] = sha256_file(new_dex);
 
         const auto refresh_lock = scoped.parent_path() / (profile + ".activation.lock");
+        const auto free_lock = scoped.parent_path() / "fixture-free-activation.lock";
+        std::filesystem::rename(refresh_lock, free_lock);
         ensure_private_directory(refresh_lock);
         rejected = false;
         try {
@@ -6885,8 +6963,9 @@ int main(int argc, char **argv) {
         }
 
         check(rejected && read_private_json(scoped / "activation.json") == refresh_record,
-              "concurrent activation lock accepted");
+              "legacy activation lock directory was accepted");
         std::filesystem::remove(refresh_lock);
+        std::filesystem::rename(free_lock, refresh_lock);
         const auto foreign_dex = fixture / "foreign-observer.dex";
         put(foreign_dex, "foreign");
         host.ui_observer = {{"dex", foreign_dex.string()}, {"sha256", sha256_file(foreign_dex)}};

@@ -2,6 +2,9 @@
 #include "check.hpp"
 #include "os/platform.hpp"
 #include "portable_runtime_internal.hpp"
+#ifdef _WIN32
+#include "os/current_user_windows.hpp"
+#endif
 
 namespace voyemu {
 using namespace portable_detail;
@@ -139,6 +142,69 @@ std::filesystem::path seed_directory(const std::filesystem::path &root, std::str
 
 void rename_exclusive(const std::filesystem::path &from, const std::filesystem::path &to) {
     need(os::rename_exclusive(from, to), "exclusive directory publication failed");
+}
+
+PublicationLock::PublicationLock(const std::filesystem::path &path) {
+    ordinary(path.parent_path());
+
+    if (std::filesystem::is_directory(std::filesystem::symlink_status(path))) {
+        throw VoyemuError("SESSION_LOCK",
+                          "legacy publication lock directory retained at " + path.string());
+    }
+
+#ifdef _WIN32
+    const auto file = detail::open_private_state_lock(
+            path, GENERIC_READ | GENERIC_WRITE | READ_CONTROL, OPEN_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT);
+
+    if (file != INVALID_HANDLE_VALUE) {
+        BY_HANDLE_FILE_INFORMATION info{};
+
+        if (GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info) &&
+            !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+            info.nNumberOfLinks == 1 && info.nFileSizeHigh == 0 && info.nFileSizeLow == 0 &&
+            os::owned_by_current_user(file)) {
+            handle_ = reinterpret_cast<std::intptr_t>(file);
+
+            return;
+        }
+
+        CloseHandle(file);
+    }
+#else
+    const int file = ::open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+
+    if (file >= 0) {
+        struct stat held{}, named{};
+        struct flock lease{};
+        lease.l_type = F_WRLCK;
+        lease.l_whence = SEEK_SET;
+        lease.l_len = 1;
+
+        // Match the first-byte lock taken by LockFileEx under Wine.
+        if (::fstat(file, &held) == 0 && S_ISREG(held.st_mode) && held.st_uid == ::geteuid() &&
+            !(held.st_mode & 0077) && held.st_nlink == 1 && held.st_size == 0 &&
+            ::fcntl(file, F_OFD_SETLK, &lease) == 0 && ::lstat(path.c_str(), &named) == 0 &&
+            held.st_dev == named.st_dev && held.st_ino == named.st_ino) {
+            handle_ = file;
+
+            return;
+        }
+
+        ::close(file);
+    }
+#endif
+
+    throw VoyemuError("SESSION_LOCK",
+                      "cannot acquire private publication lock at " + path.string());
+}
+
+PublicationLock::~PublicationLock() {
+#ifdef _WIN32
+    CloseHandle(reinterpret_cast<HANDLE>(handle_));
+#else
+    ::close(static_cast<int>(handle_));
+#endif
 }
 
 OwnedDirectory owned_directory(const std::filesystem::path &path) {
@@ -356,8 +422,7 @@ Json refresh_observer(const std::filesystem::path &root, const std::filesystem::
 #endif
     need(host.refresh_host,
          "existing observer binding differs; explicit host launch migration required");
-    auto lock = owned_directory(scoped.parent_path() /
-                                (scoped.filename().string() + ".activation.lock"));
+    PublicationLock lock(scoped.parent_path() / (scoped.filename().string() + ".activation.lock"));
     need(read_private_json(scoped / "activation.json") == record,
          "activation changed during refresh");
     std::map<std::filesystem::path, Json> identities;

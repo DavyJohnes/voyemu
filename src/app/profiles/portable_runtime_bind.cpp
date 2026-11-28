@@ -951,8 +951,8 @@ std::filesystem::path bind_machine_configuration(const std::filesystem::path &ro
     };
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     ensure_private_directory(scoped.parent_path());
-    auto lock = owned_directory(scoped.parent_path() /
-                                (scoped.filename().string() + ".configuration.lock"));
+    PublicationLock lock(scoped.parent_path() /
+                         (scoped.filename().string() + ".configuration.lock"));
     auto stage =
             owned_directory(scoped.parent_path() / (".configuration-pending-" + random_token()));
     verify_relocation();

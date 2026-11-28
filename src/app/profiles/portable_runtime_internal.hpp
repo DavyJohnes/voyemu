@@ -118,6 +118,18 @@ Json checked_development_kernel(const std::filesystem::path &seed, const Json &d
 constexpr std::uint64_t mib = 1024 * 1024;
 const std::array<const char *, 4> android_names{"system.img", "vendor.img", "userdata-qemu.img",
                                                 "encryptionkey.img"};
+// Keep the lock file between operations. Its lease ends when the holder exits.
+class PublicationLock {
+public:
+    explicit PublicationLock(const std::filesystem::path &path);
+    ~PublicationLock();
+    PublicationLock(const PublicationLock &) = delete;
+    PublicationLock &operator=(const PublicationLock &) = delete;
+
+private:
+    std::intptr_t handle_ = -1;
+};
+
 struct OwnedDirectory {
     std::filesystem::path path;
     std::string token;

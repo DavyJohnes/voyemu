@@ -120,8 +120,8 @@ Json refresh_machine_ui_observer(const std::filesystem::path &root, std::string_
          "exact observer snapshot profile required");
     const auto scoped = profile_launch_directory(root, profile, machine);
     ordinary(scoped);
-    auto config_lock = owned_directory(scoped.parent_path() /
-                                       (scoped.filename().string() + ".configuration.lock"));
+    PublicationLock config_lock(scoped.parent_path() /
+                                (scoped.filename().string() + ".configuration.lock"));
     std::filesystem::path activation_file, launch_file;
     std::string activation_bytes, before;
     Json activation = Json::object(), original = Json::object(), old = Json::object();
@@ -396,8 +396,8 @@ Json publish_machine_android_system(const std::filesystem::path &root, std::stri
     stopped();
     const auto scoped = profile_launch_directory(root, profile, machine);
     ordinary(scoped);
-    auto config_lock = owned_directory(scoped.parent_path() /
-                                       (scoped.filename().string() + ".configuration.lock"));
+    PublicationLock config_lock(scoped.parent_path() /
+                                (scoped.filename().string() + ".configuration.lock"));
     const auto manifest_file = seed / "runtime.json";
     ordinary(manifest_file);
     const auto before = read_private_json_bytes(manifest_file, 128 * 1024);
@@ -975,8 +975,8 @@ static Json publish_machine_qnx_impl(const std::filesystem::path &root, std::str
     stopped();
     const auto scoped = profile_launch_directory(root, profile, machine);
     ordinary(scoped);
-    auto config_lock = owned_directory(scoped.parent_path() /
-                                       (scoped.filename().string() + ".configuration.lock"));
+    PublicationLock config_lock(scoped.parent_path() /
+                                (scoped.filename().string() + ".configuration.lock"));
     const auto manifest_file = seed / "runtime.json";
     const auto before = read_private_json_bytes(manifest_file, 128 * 1024);
     need(sha256_bytes(before) == expected_manifest_sha, "QNX upgrade manifest CAS differs");

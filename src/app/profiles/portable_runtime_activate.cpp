@@ -185,7 +185,7 @@ Json activate_portable_runtime(const std::filesystem::path &root, std::string_vi
     need(!std::filesystem::exists(runtime), "existing writable runtime is never replaced");
     ensure_private_directory(scoped_parent);
     ordinary(scoped_parent);
-    auto lock = owned_directory(scoped_parent / (machine.name + ".activation.lock"));
+    PublicationLock lock(scoped_parent / (machine.name + ".activation.lock"));
     ensure_private_directory(runtime_parent);
     ordinary(runtime_parent);
     std::uint64_t planned = 128 * mib;
