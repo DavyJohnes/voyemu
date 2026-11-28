@@ -23,6 +23,8 @@ Builds of Voyemu itself, preparation stages and temporary files go to `.local/bu
 
 A successful `build` releases the outputs of its own preparation once the machine is published: the candidate Android disks, the artifacts it prepared and the QNX images it built and accepted. Receipts, logs, frames, signing keys and source patches of that preparation stay, as do shared inputs, outputs of a failed preparation and QNX inputs passed with `--reuse-qnx`. A file that no longer matches its receipt and a directory another preparation reads stay too; the `build_outputs` field of the result and an error-level log entry list each kept output.
 
+For a profile that supports `--reuse-qnx`, a retained acceptance can move between installations that use the same path format, such as macOS and Linux. To do this, copy the original `acceptance.json`, `source-receipt.json` and `cold-boot-evidence.json` into one directory under the receiving installation's `.local/build/`. Pass the receipt and its original SHA-256 with `--reuse-qnx` and `--reuse-qnx-sha256`. Pass the directory holding the matching `qnx/` images with `--reuse-qnx-source`. Voyemu verifies each proof and image against its recorded SHA-256. The cold-boot evidence refers to the source host. Verify the run of the cluster separately on the receiving host.
+
 ## .local/machines
 
 `.local/machines/<name>/` belongs to the machine directory with the same name. It holds the active session marker, one directory per session under `sessions/<id>/` with its logs and frame state, and the Android checkpoint. Machine disks with installed data are not here: they stay in `machines/<name>/`, see [profiles and machines](profiles-machines.md).

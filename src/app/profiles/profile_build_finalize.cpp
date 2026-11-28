@@ -555,13 +555,9 @@ Json finalize_profile_build(const std::filesystem::path &root, std::string_view 
                  qnx.at("cold_boot_verified") == true,
          "accepted source-built QNX seed required");
 
-    for (const auto *key : {"source_receipt", "cold_boot_evidence"}) {
-        const auto &proof = qnx.at(key);
-        const std::filesystem::path file = proof.at("file").get<std::string>();
-        inside(root / ".local", file);
-        need(hash(file, 16 << 20) == proof.at("sha256").get<std::string>(),
-             "QNX acceptance evidence differs");
-    }
+    checked_qnx_acceptance_proof(root, qnx_file, qnx, "source_receipt", "source-receipt.json");
+    checked_qnx_acceptance_proof(root, qnx_file, qnx, "cold_boot_evidence",
+                                 "cold-boot-evidence.json");
 
     const auto definition = authoring_profile(root, profile, selected);
     validate_android_candidate(android, candidate, profile, definition);

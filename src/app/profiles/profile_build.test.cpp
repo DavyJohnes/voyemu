@@ -2647,8 +2647,8 @@ static void qnx_reuse_checks(const std::filesystem::path &stage) {
     const std::string id(qnx_reuse_profile);
     const auto profile = root / "profiles" / id / "profile.json",
                config = profile.parent_path() / "profile-qnx.json",
-               dir = root / ".local/build/accepted", source_file = dir / "source.json",
-               cold_file = dir / "cold.json", accepted_file = dir / "acceptance.json";
+               dir = root / ".local/build/accepted", source_file = dir / "source-receipt.json",
+               cold_file = dir / "cold-boot-evidence.json", accepted_file = dir / "acceptance.json";
 
     ensure_private_directory(profile.parent_path());
     ensure_private_directory(dir);
@@ -2745,6 +2745,54 @@ static void qnx_reuse_checks(const std::filesystem::path &stage) {
         result.contains("qnx_profile_sha256") || sha256_file(accepted_file) != pin) {
         throw std::runtime_error("honest Android-only change reuse/provenance failed");
     }
+
+    const auto receiving = stage / "reuse-receiving-project";
+    const auto received = receiving / ".local/build/accepted";
+    ensure_private_directory(received);
+    std::filesystem::copy(root / "profiles", receiving / "profiles",
+                          std::filesystem::copy_options::recursive);
+    std::filesystem::copy(root / ".local/profiles", receiving / ".local/profiles",
+                          std::filesystem::copy_options::recursive);
+    std::filesystem::copy(dir, received, std::filesystem::copy_options::recursive);
+    const auto received_file = received / "acceptance.json";
+    const auto receipt = validate_accepted_qnx_reuse(receiving, id, received_file, pin, received);
+
+    if (receipt.at("acceptance_sha256") != pin || sha256_file(received_file) != pin) {
+        throw std::runtime_error("relocated QNX proof changed the accepted receipt");
+    }
+
+    const auto received_cold = received / "cold-boot-evidence.json";
+    auto rejects_received = [&](const std::string &expected) {
+        try {
+            validate_accepted_qnx_reuse(receiving, id, received_file, sha256_file(received_file),
+                                        received);
+        } catch (const VoyemuError &error) {
+            if (std::string_view(error.what()).find(expected) != std::string_view::npos) {
+                return;
+            }
+
+            throw;
+        }
+
+        throw std::runtime_error("untrusted relocated QNX proof was accepted");
+    };
+    put(received_cold, "tampered relocated cold proof");
+    rejects_received("accepted QNX proof pin differs");
+    write_private_json(received_cold, cold);
+
+    if constexpr (!os::host_windows) {
+        std::filesystem::remove(received_cold);
+        std::filesystem::create_symlink(cold_file, received_cold);
+        rejects_received("linked path rejected");
+        std::filesystem::remove(received_cold);
+        write_private_json(received_cold, cold);
+    }
+
+    auto foreign_receipt = accepted;
+    foreign_receipt["cold_boot_evidence"]["file"] =
+            (dir.parent_path() / "foreign" / "cold-boot-evidence.json").string();
+    write_private_json(received_file, foreign_receipt);
+    rejects_received("path leaves project");
 
     auto rejects = [&] {
         bool failed = false;
@@ -2903,8 +2951,12 @@ static void qnx_reuse_checks(const std::filesystem::path &stage) {
     put(candidate / "profile.json", snapshot_bytes);
     // Reformatting authoring input does not invalidate the cold accepted output bytes.
     put(profile, read_private_json_bytes(profile) + "\n");
+    const auto relocated = dir.parent_path() / "relocated-acceptance";
+    std::filesystem::rename(dir, relocated);
     const auto published = finalize_profile_build(root, id, machine_identity(id, "reused-combined"),
-                                                  candidate, accepted_file, pin, true);
+                                                  candidate, relocated / "acceptance.json", pin,
+                                                  true, relocated);
+    std::filesystem::rename(relocated, dir);
     const auto seed = root / "machines/reused-combined";
     const auto runtime = read_private_json(seed / "runtime.json");
     qnx_portable_layout(id, runtime.at("qnx"));

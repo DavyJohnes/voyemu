@@ -795,6 +795,29 @@ Json prepare_portable_base(const std::filesystem::path &root, std::string_view p
 }
 
 namespace profile_build_detail {
+std::filesystem::path checked_qnx_acceptance_proof(const std::filesystem::path &root,
+                                                   const std::filesystem::path &receipt_file,
+                                                   const Json &receipt, const char *key,
+                                                   const char *filename) {
+    const auto &entry = receipt.at(key);
+    std::filesystem::path path = entry.at("file").get<std::string>();
+    const std::filesystem::path recorded = receipt.at("directory").get<std::string>();
+    const auto sibling = receipt_file.parent_path() / filename;
+
+    // A copied acceptance keeps its exact bytes and the recorded producer paths.
+    if (path != sibling && receipt_file.filename() == "acceptance.json" && recorded.is_absolute() &&
+        recorded.lexically_normal() == recorded && path == recorded / filename &&
+        std::filesystem::exists(std::filesystem::symlink_status(sibling))) {
+        path = sibling;
+    }
+
+    inside(root / ".local", path);
+    need(hash(path, 16ULL << 20) == entry.at("sha256").get<std::string>(),
+         "accepted QNX proof pin differs");
+
+    return path;
+}
+
 Json validate_accepted_qnx_closure(const std::filesystem::path &root, std::string_view profile,
                                    const std::filesystem::path &file, const std::string &expected,
                                    const std::filesystem::path &payload_source, bool persistent) {
@@ -812,16 +835,12 @@ Json validate_accepted_qnx_closure(const std::filesystem::path &root, std::strin
                  accepted.at("profile") == profile && accepted.at("source_built") == true &&
                  accepted.at("cold_boot_verified") == true && accepted.at("stopped") == true,
          "stopped genuine accepted QNX seed required");
-    auto proof = [&](const char *key) {
-        const auto &entry = accepted.at(key);
-        const std::filesystem::path path = entry.at("file").get<std::string>();
-        inside(root / ".local", path);
-        need(hash(path, 16ULL << 20) == entry.at("sha256").get<std::string>(),
-             "accepted QNX proof pin differs");
-
-        return read_private_json(path, 16ULL << 20);
-    };
-    const auto source = proof("source_receipt"), evidence = proof("cold_boot_evidence");
+    const auto source_file = checked_qnx_acceptance_proof(root, file, accepted, "source_receipt",
+                                                          "source-receipt.json");
+    const auto evidence_file = checked_qnx_acceptance_proof(
+            root, file, accepted, "cold_boot_evidence", "cold-boot-evidence.json");
+    const auto source = read_private_json(source_file, 16ULL << 20),
+               evidence = read_private_json(evidence_file, 16ULL << 20);
     need(source.at("schema") == 1 && source.at("kind") == "raw-qnx-source-build" &&
                  source.at("profile") == profile && source.at("source_generated") == true &&
                  source.at("prepared_baseline_input") == false,

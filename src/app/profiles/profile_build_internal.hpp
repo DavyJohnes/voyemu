@@ -100,6 +100,10 @@ std::unique_ptr<os::FileLock> artifact_reader(const std::filesystem::path &root,
                                               const std::string &pin);
 std::unique_ptr<os::FileLock> candidate_artifact_reader(const std::filesystem::path &root,
                                                         const std::filesystem::path &candidate);
+std::filesystem::path checked_qnx_acceptance_proof(const std::filesystem::path &root,
+                                                   const std::filesystem::path &receipt_file,
+                                                   const Json &receipt, const char *key,
+                                                   const char *filename);
 Json validate_accepted_qnx_closure(const std::filesystem::path &root, std::string_view profile,
                                    const std::filesystem::path &file, const std::string &expected,
                                    const std::filesystem::path &payload_source, bool persistent);
