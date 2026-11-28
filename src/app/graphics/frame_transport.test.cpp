@@ -96,6 +96,20 @@ int main() try {
     Cleanup archived_cleanup{archived};
     Reader missing(path);
     assert(!missing.read_latest());
+    const auto nested = path / "frame.bgra";
+    Reader missing_parent(nested);
+    assert(!missing_parent.read_latest() && missing_parent.invalidated());
+    invalidate(nested);
+    rejects([&] {
+        Writer no_parent(nested);
+    });
+    assert(!std::filesystem::exists(path));
+    std::filesystem::create_directory(path);
+    rejects([&] {
+        Reader directory(path);
+        directory.read_latest();
+    });
+    std::filesystem::remove(path);
     {
         Writer writer(path);
         Reader reader(path);

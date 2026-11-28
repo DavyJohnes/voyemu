@@ -44,8 +44,10 @@ FileView::Opening FileView::open(const std::filesystem::path &path, std::size_t 
     file_ = reinterpret_cast<std::intptr_t>(file);
 
     if (file == INVALID_HANDLE_VALUE) {
-        return !create && GetLastError() == ERROR_FILE_NOT_FOUND ? Opening::absent
-                                                                 : Opening::open_failed;
+        const auto error = GetLastError();
+        const bool missing = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+
+        return !create && missing ? Opening::absent : Opening::open_failed;
     }
 
     BY_HANDLE_FILE_INFORMATION info{};
