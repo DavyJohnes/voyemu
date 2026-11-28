@@ -90,16 +90,25 @@ SOURCES.tsv records each included upstream source URL and SHA-256.
 inputs/ contains the complete upstream source archives, including their licenses.
 SHA256SUMS verifies all included files; this archive has a separate .sha256 file.
 
-Extract voyemu.tar. The actual build and installation recipes are in
-voyemu/src/app/qnx/qnx_host_{macos,linux,windows}.cpp and src/app/qnx-host.json;
-the CI commands and toolchain setup are in voyemu/.github/workflows/qnx-host.yml
-and voyemu/.github/actions/toolchains. Patches are in voyemu/src/app/*.patch.
-Follow the host's Build the recipe runner and Build the engine from the recipe
-steps in that workflow. Use the frozen src/app/qnx-host.json, not a newer checkout.
-To reuse included sources, copy each inputs/SHA256-filename to
-voyemu/.local/toolchains/downloads/qnx-host/SHA256.blob before running the recipe.
-The recipe also needs the compiler, build tools and any binary dependency inputs
-pinned by that catalog; these are separate from this corresponding-source archive.
+The archived voyemu.tar contains the frozen engine recipe. The CMake recipe
+runner also needs the public profile definitions from the full checkout at
+COMMIT. From the directory containing this README and COMMIT, run:
+
+    git init voyemu-checkout
+    git -C voyemu-checkout fetch --depth=1 https://github.com/voyemu/voyemu.git "\$(cat COMMIT)"
+    git -C voyemu-checkout checkout --detach FETCH_HEAD
+
+Use voyemu-checkout for the toolchain setup and the Build the recipe runner
+step in .github/workflows/qnx-host.yml. The runner is qnx_host_test on macOS and
+Linux and qnx_host_windows_test.exe on Windows. The engine recipes are in
+src/app/qnx/. The catalog src/app/qnx-host.json names their inputs and patches.
+
+From the same checkout, follow the Build the engine from the recipe step to
+export a fresh source root with git archive HEAD. Before invoking the runner
+with --source-root, copy each inputs/SHA256-filename from this companion to
+.local/toolchains/downloads/qnx-host/SHA256.blob under the fresh source root.
+The recipe also uses the host tools and any binary dependency inputs pinned
+by that checkout. Those are separate from this corresponding-source archive.
 For macOS, dependencies use the exact pinned Homebrew bottles. The source lock
 qnx-host-macos-sources.json supplies their formula and patch inputs in addition
 to upstream archives. For Windows, qnx-host-windows-sources.json maps each
