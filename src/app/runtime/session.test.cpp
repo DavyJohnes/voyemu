@@ -2586,8 +2586,19 @@ static void android_avd_config_guards() {
             assert(sha256_file(path) == hash);
         }
     };
+    const auto abandoned = home / "content/config.ini.voyemu-pending";
+    ensure_private_directory(abandoned.parent_path());
+    { std::ofstream(abandoned) << "partial old config"; }
+    const auto abandoned_sha = sha256_file(abandoned);
     auto runtime = prepare_android_avd(home, machine, "test", source, expected);
     assert(runtime == home / "content");
+    assert(sha256_file(abandoned) == abandoned_sha);
+    {
+        std::ifstream config(runtime / "config.ini");
+        std::string display_flag;
+        std::getline(config, display_flag);
+        assert(display_flag == "hw.display1.flag=0");
+    }
     assert(std::filesystem::equivalent(runtime / "encryptionkey.img",
                                        machine / "encryptionkey.img"));
     assert(!std::filesystem::exists(runtime / "encryptionkey.img.qcow2"));
@@ -2607,9 +2618,14 @@ static void android_avd_config_guards() {
     assert(sha256_file(source) == expected);
     verify_android_avd_storage(home, machine, "test");
     assert_disks();
+    const auto active_config = runtime / "config.ini";
+    const auto active_config_identity = cache_file_identity(active_config);
+    const auto active_config_sha = sha256_file(active_config);
     rejects([&] {
         prepare_android_avd(home, machine, "test", source, expected);
     });
+    assert(cache_file_identity(active_config) == active_config_identity &&
+           sha256_file(active_config) == active_config_sha);
     auto second = prepare_android_avd(root / "restart" / "avd-home", machine, "test", source,
                                       expected);
     assert(second == root / "restart/avd-home/content" &&
@@ -4977,6 +4993,12 @@ static void qinggan11_vehicle_catalog() {
 }
 
 int main(int argc, char **argv) try {
+    if (argc == 2 && std::string_view(argv[1]) == "--avd-config-only") {
+        android_avd_config_guards();
+
+        return 0;
+    }
+
     if (argc == 3 && std::string_view(argv[1]) == "--graphics-retirement-worker-fixture") {
         return std::string_view(argv[2]) == "retired" ? 0 : 70;
     }

@@ -309,10 +309,12 @@ std::filesystem::path session_detail::prepare_android_avd_impl(
         throw VoyemuError("ANDROID_AVD", "fresh session locator required");
     }
 
-    auto pending = content / "config.ini.voyemu-pending";
+    // The supervisor already serializes this AVD. Leave an old regular staging file alone.
+    const auto legacy_pending = content / "config.ini.voyemu-pending";
 
-    if (std::filesystem::exists(pending)) {
-        throw VoyemuError("ANDROID_AVD", "prepared config write in progress");
+    if (std::filesystem::exists(std::filesystem::symlink_status(legacy_pending)) &&
+        !os::owned_file_object(legacy_pending, false).object) {
+        throw VoyemuError("ANDROID_AVD", "linked or foreign config staging path");
     }
 
     ensure_private_directory(content);
@@ -326,6 +328,8 @@ std::filesystem::path session_detail::prepare_android_avd_impl(
     text = native_backend_avd_config(std::move(text), diagnostic_native,
                                      base.empty() ? machine / "base" : base);
     const auto locator_machine = native_backend_path(content, diagnostic_native);
+    auto pending = legacy_pending;
+    pending += "-" + random_token();
     os::ExclusiveFile file(pending);
 
     if (!file.open()) {
@@ -333,9 +337,8 @@ std::filesystem::path session_detail::prepare_android_avd_impl(
     }
 
     const bool complete = file.write(text.data(), text.size()) && file.sync();
-    file.close();
 
-    if (!complete) {
+    if (!file.close() || !complete) {
         std::filesystem::remove(pending);
         throw VoyemuError("ANDROID_AVD", "runtime config write failed");
     }
