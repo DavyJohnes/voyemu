@@ -251,6 +251,36 @@ int main(int argc, char **argv) {
         need(read_at(ram, 49152, 4) != Bytes(4), "object output missing");
         source.call(42, {output});
         need(source.call(20).result == 0, "record GL error");
+        // The EGL surface swap must leave the separately bound guest FBO and GL state intact.
+        auto check_swap_state = [&](Worker &w) {
+            need(value<std::uint32_t>(w.call(151, {0x8ca6, 0}).payload) == framebuffer &&
+                         value<std::uint32_t>(w.call(151, {0x8caa, 0}).payload) == 0,
+                 "swap changed the separate draw/read framebuffer bindings");
+            need(value<std::uint32_t>(w.call(150, {0x8ca9, 0x8ce0, 0x8cd1, 0}).payload) == texture,
+                 "swap changed the guest color attachment");
+            w.call(103, {0x8ca8, framebuffer});
+            need(pixels(w) == updated, "swap overwrote the guest color attachment");
+            w.call(103, {0x8ca8, 0});
+            need(w.call(147, {0x0c23, 0}).payload == encoded<std::uint8_t>({0, 1, 1, 1}) &&
+                         w.call(147, {0x0b72, 0}).payload == encoded<std::uint8_t>({0}) &&
+                         value<float>(w.call(149, {0x0b73, 0}).payload) == .25f,
+                 "swap changed the guest color mask, depth mask or clear depth");
+        };
+        source.call(116, {bits(.25f)});
+        source.call(118, {0, 1, 1, 1});
+        source.call(128, {0});
+        source.call(103, {0x8ca8, 0});
+        need(source.call(20).result == 0 &&
+                     value<std::uint32_t>(source.call(151, {0x8ca6, 0}).payload) == framebuffer &&
+                     value<std::uint32_t>(source.call(151, {0x8caa, 0}).payload) == 0,
+             "could not set up separate draw/read framebuffer bindings");
+        need(source.call(69, {display, surface}).result, "first EGL swap failed");
+        source.call(134, {0}); // Invalid glEnable enum must survive the second swap.
+        need(source.call(69, {display, surface}).result, "second EGL swap failed");
+        const auto swap_error = source.call(20).result;
+        check_swap_state(source);
+        need(swap_error == 0x0500, "swap consumed the guest GL error");
+        need(source.call(20).result == 0, "swap introduced a GL error");
         source.finish();
         const auto journal = journals / "40001000.gpu";
         need(std::filesystem::is_regular_file(journal), "checkpoint journal missing");
@@ -265,12 +295,14 @@ int main(int argc, char **argv) {
         need(read_at(ram, 49152, 4) == text("SAFE") &&
                      read_at(ram, 32768, 8) == Bytes(8, std::byte{0xaa}),
              "replay overwrote historical allocation");
-        need(pixels(dest) == updated, "resources not restored after input reuse");
+        check_swap_state(dest);
+        need(dest.call(20).result == 0, "replay changed the GL error state");
         need(dest.call(9, {display, surface, surface, context}).result,
              "replay make current failed");
         dest.call(103, {0x8d40, 0});
         need(pixels(dest) == expected_default, "default framebuffer not restored");
         dest.call(103, {0x8d40, framebuffer});
+        dest.call(118, {1, 1, 1, 1});
         dest.call(22, {bits(0.f), bits(0.f), bits(1.f), bits(1.f)});
         dest.call(23, {0x4000});
         need(pixels(dest) == encoded<std::uint8_t>({0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255,

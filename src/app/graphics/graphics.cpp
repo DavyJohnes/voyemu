@@ -249,14 +249,6 @@ struct Backend::Impl {
     std::uint64_t exported = 0, live_exported = 0, screen_sequence = 0, next_blob = 1;
     std::uint32_t clear_bits[4] = {0, 0, 0, 0};
     std::uint64_t clear_events = 0, live_swaps = 0;
-    std::set<I> seen_fbs;
-    std::map<I, I> draw_calls_by_fb;
-    // The compositor clears and draws its six layer framebuffers once at startup, and every later
-    // frame only clears the window framebuffer and swaps, so the composite draws are the ones that
-    // must be explained. Their target includes framebuffer 0, and a draw can produce nothing
-    // because of the state it runs under, so both are recorded here.
-    std::map<I, I> draw_calls_all;
-    std::map<I, std::array<I, 4>> viewport_by_fb;
     std::uint64_t draw_probe_events = 0, upload_probe_events = 0, draw_state_events = 0,
                   uniform_probe_events = 0, matrix_probe_events = 0, texture_reads = 0,
                   buffer_probe_events = 0, bind_probe_events = 0, shader_probe_events = 0,
@@ -742,124 +734,6 @@ struct Backend::Impl {
         drain_gl_errors();
 
         return fields;
-    }
-
-    std::uintptr_t current_surface(I which) {
-        return reinterpret_cast<std::uintptr_t>(egl->call<V>("eglGetCurrentSurface", which));
-    }
-
-    std::uintptr_t current_context() {
-        return reinterpret_cast<std::uintptr_t>(egl->call<V>("eglGetCurrentContext"));
-    }
-
-    /* Scene-content probe: the default framebuffer can stay fully black while the compositor
-     * clears and draws into framebuffers of its own, so the probe finds which of those holds the
-     * scene. The read rectangle comes from the attachment itself, and an incomplete or colourless
-     * or multisampled one is skipped instead of read: an invalid readback would raise a GL error
-     * that the guest's next glGetError (op20) would report as its own. Draw and read framebuffer
-     * bindings are restored to the pair that was bound. */
-    Json probe_scene_framebuffers() {
-        Json out = Json::array();
-        I saved_draw = 0, saved_read = 0;
-        gl->call<void>("glGetIntegerv", U(0x8ca6), &saved_draw);
-        gl->call<void>("glGetIntegerv", U(0x8caa), &saved_read);
-
-        for (I framebuffer : seen_fbs) {
-            Json row = {{"framebuffer", framebuffer}};
-            gl->call<void>("glBindFramebuffer", U(0x8d40), framebuffer);
-            const U status = gl->call<U>("glCheckFramebufferStatus", U(0x8d40));
-            row["status"] = status;
-            I attachment = 0, width = 0, height = 0, samples = 0;
-
-            if (status == U(0x8cd5)) {
-                gl->call<void>("glGetFramebufferAttachmentParameteriv", U(0x8d40), U(0x8ce0),
-                               U(0x8cd0), &attachment);
-
-                // 0x8CD1 is the attachment's object name; the previous run asked for 0x8CD4, which
-                // is the cube-map/array layer, then bound that value as a texture and read a zero
-                // level.
-                if (attachment == I(0x1702)) {
-                    I object = 0, saved = 0, level = 0, face = 0;
-                    gl->call<void>("glGetFramebufferAttachmentParameteriv", U(0x8d40), U(0x8ce0),
-                                   U(0x8cd1), &object);
-                    gl->call<void>("glGetFramebufferAttachmentParameteriv", U(0x8d40), U(0x8ce0),
-                                   U(0x8cd2), &level);
-                    gl->call<void>("glGetFramebufferAttachmentParameteriv", U(0x8d40), U(0x8ce0),
-                                   U(0x8cd3), &face);
-                    gl->call<void>("glGetIntegerv", U(0x8069), &saved);
-                    gl->call<void>("glBindTexture", U(0xde1), object);
-                    gl->call<void>("glGetTexLevelParameteriv", U(0xde1), level, U(0x1000), &width);
-                    gl->call<void>("glGetTexLevelParameteriv", U(0xde1), level, U(0x1001), &height);
-                    gl->call<void>("glGetTexLevelParameteriv", U(0xde1), level, U(0x80a9),
-                                   &samples);
-                    gl->call<void>("glBindTexture", U(0xde1), saved);
-                    row["object"] = object;
-                    row["level"] = level;
-                    row["face"] = face;
-                } else if (attachment == I(0x8d41)) {
-                    I object = 0, saved = 0;
-                    gl->call<void>("glGetFramebufferAttachmentParameteriv", U(0x8d40), U(0x8ce0),
-                                   U(0x8cd1), &object);
-                    gl->call<void>("glGetIntegerv", U(0x8ca7), &saved);
-                    gl->call<void>("glBindRenderbuffer", U(0x8d41), object);
-                    gl->call<void>("glGetRenderbufferParameteriv", U(0x8d41), U(0x8d42), &width);
-                    gl->call<void>("glGetRenderbufferParameteriv", U(0x8d41), U(0x8d43), &height);
-                    gl->call<void>("glGetRenderbufferParameteriv", U(0x8d41), U(0x8cab), &samples);
-                    gl->call<void>("glBindRenderbuffer", U(0x8d41), saved);
-                    row["object"] = object;
-                }
-            }
-
-            // An attachment whose size query still fails falls back to the viewport the guest last
-            // set while that framebuffer was bound: the layer framebuffers are drawn with their own
-            // viewport, so that rectangle is the content the question is about.
-            if ((!width || !height) && viewport_by_fb.contains(framebuffer)) {
-                const auto &view = viewport_by_fb.at(framebuffer);
-                width = view[2];
-                height = view[3];
-                row["size_source"] = "viewport";
-            }
-
-            width = std::max<I>(0, std::min<I>(width, I(frames::width)));
-            height = std::max<I>(0, std::min<I>(height, I(frames::height)));
-            row["attachment"] = attachment;
-            row["width"] = width;
-            row["height"] = height;
-            row["samples"] = samples;
-
-            if (auto it = draw_calls_by_fb.find(framebuffer); it != draw_calls_by_fb.end()) {
-                row["draws"] = it->second;
-            }
-
-            if (attachment && !samples && width && height) {
-                std::vector<std::byte> pixels(std::size_t(width) * std::size_t(height) * 4);
-                gl->call<void>("glReadPixels", I(0), I(0), width, height, U(0x1908), U(0x1401),
-                               pixels.data());
-                std::size_t nonzero_rgb = 0;
-
-                for (std::size_t i = 0; i + 3 < pixels.size(); i += 4) {
-                    if (pixels[i] != std::byte{0} || pixels[i + 1] != std::byte{0} ||
-                        pixels[i + 2] != std::byte{0}) {
-                        ++nonzero_rgb;
-                    }
-                }
-
-                row["sampled"] = std::size_t(width) * std::size_t(height);
-                row["nonzero_rgb"] = nonzero_rgb;
-            }
-
-            out.push_back(row);
-        }
-
-        gl->call<void>("glBindFramebuffer", U(0x8d40), saved_draw);
-
-        if (saved_read != saved_draw) {
-            gl->call<void>("glBindFramebuffer", U(0x8caa), saved_read);
-        }
-
-        drain_gl_errors();
-
-        return out;
     }
 
     /* A draw can leave the framebuffer black although it ran, so a draw that reaches framebuffer 0
@@ -1936,21 +1810,10 @@ struct Backend::Impl {
         need(category != "special" && category != "unsupported",
              "Unsupported direct generated semantics");
 
-        // Frame census for the scene probe: which framebuffers the guest ever bound, how many draw
-        // calls each one received (framebuffer 0 included, since the composite into the window
-        // framebuffer is the draw whose result is missing), and the viewport last used with each of
-        // them, which is the rectangle a readback of a framebuffer without a queryable attachment
-        // has to use. Read-only, three names only.
         if (!replaying) {
-            if (name == "glBindFramebuffer" &&
-                (a[0] == 0x8d40 || a[0] == 0x8ca9 || a[0] == 0x8caa) && a[1] &&
-                seen_fbs.size() < 16) {
-                seen_fbs.insert(I(a[1]));
-            } else if (name == "glDrawElements" || name == "glDrawArrays") {
+            if (name == "glDrawElements" || name == "glDrawArrays") {
                 I target = 0;
                 gl->call<void>("glGetIntegerv", U(0x8ca6), &target);
-                ++draw_calls_by_fb[target];
-                ++draw_calls_all[target];
                 pending_draw = target == 0;
                 pending_draw_target = target;
 
@@ -4433,26 +4296,14 @@ struct Backend::Impl {
             gl->call<void>("glViewport", signed_bits(a[0]), signed_bits(a[1]), signed_bits(a[2]),
                            signed_bits(a[3]));
             out.name = "glViewport";
-
-            if (!replaying) {
-                I target = 0;
-                gl->call<void>("glGetIntegerv", U(0x8ca6), &target);
-                viewport_by_fb[target] = {signed_bits(a[0]), signed_bits(a[1]), signed_bits(a[2]),
-                                          signed_bits(a[3])};
-            }
-
             break;
         case 35:
             gl->call<void>("glDrawArrays", U(a[0]), signed_bits(a[1]), signed_bits(a[2]));
             out.name = "glDrawArrays";
 
-            // glDrawArrays has its own dispatch case, so the census in generated_call never sees
-            // it; counting it here keeps the per-framebuffer draw map complete.
             if (!replaying) {
                 I target = 0;
                 gl->call<void>("glGetIntegerv", U(0x8ca6), &target);
-                ++draw_calls_by_fb[target];
-                ++draw_calls_all[target];
 
                 if (live_swaps >= 1 && draw_probe_events < 24) {
                     Json entry = probe_draw_state(target);
@@ -4515,296 +4366,11 @@ struct Backend::Impl {
         case 68:
             out = {egl->call<U>("eglSwapInterval", pointer(0), I(a[1])), {}, "eglSwapInterval"};
             break;
-        case 69: {
-            // Swapped frames can be published black, so the swap names the surface it swapped and
-            // compares the pixels in the bound framebuffer with those in the screen (default)
-            // framebuffer. Both probes only read, and the bound pair is restored. The record is
-            // written after the swap so it can also carry the swap's own result and arguments: a
-            // guest that never prints its present line returned early because the swap it called
-            // reported failure. Capped, because each probe costs a full-frame readback.
-            const bool probe = !replaying && live_swaps < 8;
-            BufferProbe bound{}, screen{};
-            Json frames = Json::array();
-
-            if (probe) {
-                bound = probe_framebuffer(false, true);
-                screen = probe_framebuffer(true, true);
-
-                if (live_swaps < 4 && !seen_fbs.empty()) {
-                    frames = probe_scene_framebuffers();
-                }
-            }
-
+        case 69:
+            // The guest owns GL state and reads back its frame separately after this swap.
             out = {egl->call<U>("eglSwapBuffers", pointer(0), pointer(1)), {}, "eglSwapBuffers"};
-
-            if (probe) {
-                Json draws = Json::array();
-
-                for (const auto &[framebuffer, count] : draw_calls_all) {
-                    draws.push_back({{"framebuffer", framebuffer}, {"draws", count}});
-                }
-
-                logging::write(logging::Level::debug, "graphics", "screen.present_probe",
-                               {{"swap", live_swaps},
-                                {"probe_width", bound.width},
-                                {"probe_height", bound.height},
-                                {"bound_draw_fb", bound.draw_fb},
-                                {"bound_read_fb", bound.read_fb},
-                                {"bound_draw_buffer", bound.draw_buffer},
-                                {"bound_nonzero_rgb", bound.nonzero_rgb},
-                                {"bound_samples", sample_json(bound.sample)},
-                                {"screen_nonzero_rgb", screen.nonzero_rgb},
-                                {"screen_samples", sample_json(screen.sample)},
-                                {"screen_draw_buffer", screen.draw_buffer},
-                                {"current_draw_surface", current_surface(I(0x3059))},
-                                {"current_read_surface", current_surface(I(0x305a))},
-                                {"current_context", current_context()},
-                                {"exported", exported},
-                                {"clear_events", clear_events},
-                                {"swap_result", out.result},
-                                {"display_arg", a[0]},
-                                {"surface_arg", a[1]},
-                                {"draws_by_framebuffer", draws},
-                                {"scene_framebuffers", frames}});
-            }
-
-            // Whether the window framebuffer accepts writes at all: the guest's own composite
-            // leaves it untouched, and the difference between "the draw wrote nothing" and "nothing
-            // can be written here" is one clear of a known colour followed by a read of a single
-            // pixel. The colour is put back afterwards and the probe's own errors are drained.
-            if (!replaying && live_swaps == 1) {
-                float saved[4] = {0, 0, 0, 0};
-                gl->call<void>("glGetFloatv", U(0x0c22), saved);
-                gl->call<void>("glClearColor", 0.25f, 0.5f, 0.75f, 1.0f);
-                gl->call<void>("glClear", U(0x4000));
-                gl->call<void>("glFinish");
-                unsigned char pixel[4] = {0, 0, 0, 0};
-                gl->call<void>("glReadPixels", I(960), I(360), I(1), I(1), U(0x1908), U(0x1401),
-                               pixel);
-                const U error = gl->call<U>("glGetError");
-                char text[32];
-                std::snprintf(text, sizeof(text), "%02x %02x %02x %02x", pixel[0], pixel[1],
-                              pixel[2], pixel[3]);
-                const bool matches = pixel[0] == 64 && pixel[1] == 128 && pixel[2] == 191 &&
-                                     pixel[3] == 255;
-                gl->call<void>("glClearColor", saved[0], saved[1], saved[2], saved[3]);
-                drain_gl_errors();
-                logging::write(
-                        logging::Level::debug, "graphics", "screen.fb_write_probe",
-                        {{"pixel", text},
-                         {"expected_hex", "40 80 bf ff"},
-                         {"matches", matches},
-                         {"gl_error", error},
-                         {"clear_color_saved", Json::array({double(saved[0]), double(saved[1]),
-                                                            double(saved[2]), double(saved[3])})}});
-                // Whether the window's depth buffer is what hides the guest's composite: the guest
-                // clears colour only and keeps the depth test enabled, so a surface whose depth
-                // starts anywhere but 1.0 rejects every fragment without an error. One clear of the
-                // depth buffer here, before the next guest frame, separates the two cases, and the
-                // count of fragments in the frames that follow answers which case it is.
-                GLboolean depth_mask = 0;
-                gl->call<void>("glGetBooleanv", U(0x0b72), &depth_mask);
-                I depth_bits = 0;
-                gl->call<void>("glGetIntegerv", U(0x0d56), &depth_bits);
-                gl->call<void>("glDepthMask", GLboolean(1));
-                gl->call<void>("glClearDepthf", 1.0f);
-                gl->call<void>("glClear", U(0x0100));
-                const U depth_clear_error = gl->call<U>("glGetError");
-                gl->call<void>("glDepthMask", depth_mask);
-                drain_gl_errors();
-                logging::write(logging::Level::debug, "graphics", "screen.fb_depth_clear_probe",
-                               {{"depth_bits", depth_bits},
-                                {"depth_mask_before", (bool)depth_mask},
-                                {"clear_error", depth_clear_error}});
-                // Whether a texture level can be defined on this connection at all: the guest's own
-                // uploads all leave an undefined level 0, and the same call made here answers
-                // whether the rejection belongs to the call's arguments or to the environment.
-                I self = 0, previous = 0;
-                gl->call<void>("glGenTextures", I(1), &self);
-                gl->call<void>("glGetIntegerv", U(0x8069), &previous);
-                gl->call<void>("glBindTexture", U(0xde1), self);
-                gl->call<void>("glTexImage2D", U(0xde1), I(0), I(0x1908), I(64), I(64), I(0),
-                               U(0x1908), U(0x1401), static_cast<const void *>(nullptr));
-                const U self_error = gl->call<U>("glGetError");
-                I self_width = 0, self_height = 0;
-                gl->call<void>("glGetTexLevelParameteriv", U(0xde1), I(0), U(0x1000), &self_width);
-                gl->call<void>("glGetTexLevelParameteriv", U(0xde1), I(0), U(0x1001), &self_height);
-                const U self_size_error = gl->call<U>("glGetError");
-                // The same question asked functionally, since the size query itself may be
-                // unsupported on this connection: the texture is filled with a known colour,
-                // attached to a scratch framebuffer and read back. A complete attachment and the
-                // expected pixel mean the upload works and the level exists, which would make every
-                // earlier 0x0 a statement about the query rather than about the texture.
-                std::vector<unsigned char> fill(std::size_t(64) * std::size_t(64) * 4, 0);
-
-                for (std::size_t i = 0; i + 3 < fill.size(); i += 4) {
-                    fill[i] = 255;
-                    fill[i + 3] = 255;
-                }
-
-                gl->call<void>("glTexSubImage2D", U(0xde1), I(0), I(0), I(0), I(64), I(64),
-                               U(0x1908), U(0x1401), static_cast<const void *>(fill.data()));
-                const U self_sub_error = gl->call<U>("glGetError");
-                I saved_fb = 0;
-                gl->call<void>("glGetIntegerv", U(0x8ca6), &saved_fb);
-                I scratch = 0;
-                gl->call<void>("glGenFramebuffers", I(1), &scratch);
-                gl->call<void>("glBindFramebuffer", U(0x8d40), scratch);
-                gl->call<void>("glFramebufferTexture2D", U(0x8d40), U(0x8ce0), U(0xde1), self,
-                               I(0));
-                const U self_status = gl->call<U>("glCheckFramebufferStatus", U(0x8d40));
-                unsigned char own[4] = {0, 0, 0, 0};
-
-                if (self_status == U(0x8cd5)) {
-                    gl->call<void>("glReadPixels", I(0), I(0), I(1), I(1), U(0x1908), U(0x1401),
-                                   own);
-                }
-
-                char own_text[32];
-                std::snprintf(own_text, sizeof(own_text), "%02x %02x %02x %02x", own[0], own[1],
-                              own[2], own[3]);
-                gl->call<void>("glBindFramebuffer", U(0x8d40), saved_fb);
-                gl->call<void>("glDeleteFramebuffers", I(1), &scratch);
-                drain_gl_errors();
-                logging::write(logging::Level::debug, "graphics", "screen.texture_self_read_probe",
-                               {{"sub_error", self_sub_error},
-                                {"status", self_status},
-                                {"pixel", own_text},
-                                {"expected_hex", "ff 00 00 ff"}});
-                gl->call<void>("glBindTexture", U(0xde1), previous);
-                gl->call<void>("glDeleteTextures", I(1), &self);
-                drain_gl_errors();
-                logging::write(logging::Level::debug, "graphics", "screen.texture_self_probe",
-                               {{"previous", previous},
-                                {"error", self_error},
-                                {"width", self_width},
-                                {"height", self_height},
-                                {"size_error", self_size_error}});
-                // Whether the client can run the ES3 entry point used above at all: the version
-                // string and the major version decide if the "level 0 is undefined" verdict of
-                // every size probe in this run is a statement about the texture or about the query
-                // itself.
-                const char *version = reinterpret_cast<const char *>(
-                        gl->call<const void *>("glGetString", U(0x1f02)));
-                const char *renderer = reinterpret_cast<const char *>(
-                        gl->call<const void *>("glGetString", U(0x1f01)));
-                I major = -1;
-                gl->call<void>("glGetIntegerv", U(0x821b), &major);
-                const U version_error = gl->call<U>("glGetError");
-                drain_gl_errors();
-                logging::write(logging::Level::debug, "graphics", "screen.gl_version_probe",
-                               {{"version", version ? version : ""},
-                                {"renderer", renderer ? renderer : ""},
-                                {"major", major},
-                                {"version_error", version_error}});
-                // Whether the window framebuffer accepts a draw of this worker's own making, with
-                // its own program and its own buffer: the guest's composite leaves the window
-                // untouched while its offscreen targets do receive fragments, so "the drawable
-                // refuses every draw" and "this particular draw is rejected" have to be told apart
-                // before the guest's state is blamed.
-                {
-                    I program_before = 0;
-                    gl->call<void>("glGetIntegerv", U(0x8b8d), &program_before);
-                    I array_before = 0;
-                    gl->call<void>("glGetIntegerv", U(0x8894), &array_before);
-                    I enabled_before = 0;
-                    gl->call<void>("glGetVertexAttribiv", I(0), U(0x8622), &enabled_before);
-                    // Attribute zero is reprogrammed for the probe draw, so its whole description
-                    // is saved: the guest keeps its own view of this state and does not re-specify
-                    // an attribute it believes is already set, so a probe that leaves its own
-                    // pointer behind would change every later draw of the guest.
-                    I attrib_size_before = 0, attrib_type_before = 0, attrib_stride_before = 0,
-                      attrib_normalized_before = 0;
-                    void *attrib_pointer_before = nullptr;
-                    gl->call<void>("glGetVertexAttribiv", I(0), U(0x8623), &attrib_size_before);
-                    gl->call<void>("glGetVertexAttribiv", I(0), U(0x8624), &attrib_stride_before);
-                    gl->call<void>("glGetVertexAttribiv", I(0), U(0x8625), &attrib_type_before);
-                    gl->call<void>("glGetVertexAttribiv", I(0), U(0x886a),
-                                   &attrib_normalized_before);
-                    gl->call<void>("glGetVertexAttribPointerv", I(0), U(0x8645),
-                                   &attrib_pointer_before);
-                    const char *vertex_source =
-                            "attribute vec2 p;void main(){gl_Position=vec4(p,0.0,1.0);}";
-                    const char *fragment_source =
-                            "precision mediump float;void main(){gl_FragColor=vec4(1.0,0.0,1.0,1.0);}";
-                    U vertex = gl->call<U>("glCreateShader", U(0x8b31));
-                    U fragment = gl->call<U>("glCreateShader", U(0x8b30));
-                    I vertex_size = I(std::strlen(vertex_source)),
-                      fragment_size = I(std::strlen(fragment_source));
-                    gl->call<void>("glShaderSource", vertex, I(1), &vertex_source, &vertex_size);
-                    gl->call<void>("glCompileShader", vertex);
-                    gl->call<void>("glShaderSource", fragment, I(1), &fragment_source,
-                                   &fragment_size);
-                    gl->call<void>("glCompileShader", fragment);
-                    I vertex_status = 0, fragment_status = 0;
-                    gl->call<void>("glGetShaderiv", vertex, U(0x8b81), &vertex_status);
-                    gl->call<void>("glGetShaderiv", fragment, U(0x8b81), &fragment_status);
-                    const U shader_error = gl->call<U>("glGetError");
-                    U program = gl->call<U>("glCreateProgram");
-                    gl->call<void>("glAttachShader", program, vertex);
-                    gl->call<void>("glAttachShader", program, fragment);
-                    gl->call<void>("glBindAttribLocation", program, I(0), "p");
-                    gl->call<void>("glLinkProgram", program);
-                    I link_status = 0;
-                    gl->call<void>("glGetProgramiv", program, U(0x8b82), &link_status);
-                    const U link_error = gl->call<U>("glGetError");
-                    I buffer = 0;
-                    gl->call<void>("glGenBuffers", I(1), &buffer);
-                    gl->call<void>("glBindBuffer", U(0x8892), buffer);
-                    const float corners[6] = {-1.f, -1.f, 3.f, -1.f, -1.f, 3.f};
-                    gl->call<void>("glBufferData", U(0x8892), GLsizeiptr(sizeof(corners)),
-                                   static_cast<const void *>(corners), U(0x88e0));
-                    gl->call<void>("glUseProgram", program);
-                    gl->call<void>("glEnableVertexAttribArray", I(0));
-                    gl->call<void>("glVertexAttribPointer", I(0), I(2), U(0x1406), GLboolean(0),
-                                   I(0), static_cast<const V>(nullptr));
-                    gl->call<void>("glColorMask", GLboolean(1), GLboolean(1), GLboolean(1),
-                                   GLboolean(1));
-                    gl->call<void>("glDrawArrays", U(0x0004), I(0), I(3));
-                    gl->call<void>("glFinish");
-                    unsigned char own[4] = {0, 0, 0, 0};
-                    gl->call<void>("glReadPixels", I(960), I(360), I(1), I(1), U(0x1908), U(0x1401),
-                                   own);
-                    const bool own_matches = own[0] == 255 && own[1] == 0 && own[2] == 255 &&
-                                             own[3] == 255;
-                    const U draw_error = gl->call<U>("glGetError");
-                    char own_text[32];
-                    std::snprintf(own_text, sizeof(own_text), "%02x %02x %02x %02x", own[0], own[1],
-                                  own[2], own[3]);
-                    gl->call<void>("glBindBuffer", U(0x8892), I(array_before));
-                    gl->call<void>("glVertexAttribPointer", I(0), attrib_size_before,
-                                   U(attrib_type_before), GLboolean(attrib_normalized_before),
-                                   attrib_stride_before,
-                                   static_cast<const V>(attrib_pointer_before));
-                    gl->call<void>("glDeleteBuffers", I(1), &buffer);
-
-                    if (!enabled_before) {
-                        gl->call<void>("glDisableVertexAttribArray", I(0));
-                    }
-
-                    gl->call<void>("glUseProgram", U(program_before));
-                    gl->call<void>("glDeleteShader", vertex);
-                    gl->call<void>("glDeleteShader", fragment);
-                    gl->call<void>("glDeleteProgram", program);
-                    gl->call<void>("glClear", U(0x4000));
-                    drain_gl_errors();
-                    logging::write(
-                            logging::Level::debug, "graphics", "screen.fb_draw_probe",
-                            {{"pixel", own_text},
-                             {"expected_hex", "ff 00 ff ff"},
-                             {"matches", own_matches},
-                             {"gl_error", draw_error},
-                             {"shader_status", Json::array({vertex_status, fragment_status})},
-                             {"link_status", link_status},
-                             {"shader_error", shader_error},
-                             {"link_error", link_error},
-                             {"program_before", program_before}});
-                }
-            }
-
             ++live_swaps;
             break;
-        }
         default:
             throw VoyemuError("GRAPHICS", "Unsupported opcode");
         }
