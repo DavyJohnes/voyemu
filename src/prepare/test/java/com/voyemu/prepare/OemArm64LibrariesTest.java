@@ -140,7 +140,7 @@ public final class OemArm64LibrariesTest {
     }
 
     // SOURCE holds the component descriptor and its archives; its parent is the work directory.
-    static void check(
+    private static void check(
             Path root,
             Path source,
             Path recipe,
@@ -304,7 +304,7 @@ public final class OemArm64LibrariesTest {
     }
 
     // Builds the patched APK through Artifacts from the declarations of the profile.
-    static Path build(
+    private static Path build(
             Path root,
             Path source,
             Path recipe,
