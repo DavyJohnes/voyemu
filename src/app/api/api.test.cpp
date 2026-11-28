@@ -3165,7 +3165,11 @@ int main(int argc, char **argv) try {
             assert(refresh_api.call(refresh) == refreshed && refresh_creates == 1);
             refresh["request_id"] = random_token();
             refresh["refresh_host"] = "yes";
-            assert(refresh_api.call(refresh).at("ok") == false && refresh_creates == 1);
+            const auto invalid_refresh = refresh_api.call(refresh);
+            assert(invalid_refresh.at("ok") == false);
+            assert(invalid_refresh.at("error").at("code") == "TEST_ARGUMENT");
+            assert(invalid_refresh.at("error").at("outcome") == "not_started");
+            assert(refresh_api.call(refresh) == invalid_refresh && refresh_creates == 1);
             refresh["request_id"] = random_token();
             refresh["refresh_host"] = true;
             refresh["session"].erase("ownership_id");

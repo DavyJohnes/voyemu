@@ -1464,9 +1464,6 @@ Json Api::call(const Json &supplied) {
         request["operation_id"] = response.at("operation_id");
 
         if (recorded(op) || op == "session.wait") {
-            operation_path = root_ / ".local/build/automation/operations" /
-                             (response.at("operation_id").get<std::string>() + ".json");
-
             if (op == "session.start") {
                 request["ownership_id"] = boolean(request, "refresh_host", false)
                                                   ? text(request.at("session"), "ownership_id")
@@ -1507,6 +1504,8 @@ Json Api::call(const Json &supplied) {
                 }
             }
 
+            operation_path = root_ / ".local/build/automation/operations" /
+                             (response.at("operation_id").get<std::string>() + ".json");
             write_private_json(operation_path, pending);
 
             // Admission receipts remain recoverable even when the execution writer is busy.
