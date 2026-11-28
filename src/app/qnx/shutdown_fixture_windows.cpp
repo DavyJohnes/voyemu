@@ -25,14 +25,6 @@ inline void need(bool yes, const std::source_location where = std::source_locati
     }
 }
 
-inline std::string greeting(bool wrong = false) {
-    return Json{{"QMP",
-                 {{"version",
-                   {{"qemu", {{"major", 11}, {"minor", 1}, {"micro", wrong ? 3 : 2}}}}}}}}
-                   .dump() +
-           "\n";
-}
-
 inline void send(SOCKET fd, std::string_view text) {
     while (!text.empty()) {
         const auto count = ::send(fd, text.data(), static_cast<int>(text.size()), 0);
@@ -147,7 +139,7 @@ int run(int argc, char **argv) {
     }
     const SOCKET event_fd = ::accept(listener, nullptr, nullptr);
     need(event_fd != INVALID_SOCKET);
-    send(event_fd, greeting(scenario == "version"));
+    send(event_fd, greeting(scenario));
     const auto capabilities = line(event_fd);
     need(capabilities.at("execute") == "qmp_capabilities");
     Json acknowledgement{{"id", capabilities.at("id")}};

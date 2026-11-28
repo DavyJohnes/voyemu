@@ -1,6 +1,10 @@
 #include "qnx_shutdown_monitor.hpp"
 #include "error.hpp"
+#include "os/platform.hpp"
+#include "qnx_host.hpp"
 #include "qnx_shutdown_channel.hpp"
+#include <array>
+#include <charconv>
 #include <chrono>
 #include <functional>
 #include <stdexcept>
@@ -21,8 +25,36 @@ long long qnx_shutdown_channel_remaining(QnxShutdownChannel::Deadline deadline) 
     return remaining;
 }
 
+namespace {
+std::array<unsigned, 3> qemu_version_components(std::string_view expected) {
+    std::array<unsigned, 3> parts{};
+
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+        const auto separator = expected.find('.');
+        const auto token = expected.substr(0, separator);
+        const bool last = index + 1 == parts.size();
+
+        if (token.empty() || last != (separator == expected.npos)) {
+            throw VoyemuError("QNX_SHUTDOWN_MONITOR", "invalid pinned QEMU version");
+        }
+
+        const auto parsed = std::from_chars(token.data(), token.data() + token.size(),
+                                            parts[index]);
+
+        if (parsed.ec != std::errc{} || parsed.ptr != token.data() + token.size()) {
+            throw VoyemuError("QNX_SHUTDOWN_MONITOR", "invalid pinned QEMU version");
+        }
+
+        expected.remove_prefix(token.size() + (separator != expected.npos));
+    }
+
+    return parts;
+}
+} // namespace
+
 struct QnxShutdownMonitor::Impl {
     Json endpoint;
+    std::array<unsigned, 3> expected_version{};
     std::unique_ptr<QnxShutdownChannel> channel;
     std::uint64_t generation = 0;
     std::int64_t pid = 0;
@@ -102,7 +134,18 @@ struct QnxShutdownMonitor::Impl {
 };
 
 QnxShutdownMonitor::QnxShutdownMonitor(Json endpoint, std::uint64_t generation)
+    : QnxShutdownMonitor(std::move(endpoint), generation,
+                         qnx_host_catalog()
+                                 .at(os::host_windows               ? "windows_file_backend"
+                                     : os::platform_name == "macOS" ? "macos_arm64"
+                                                                    : "linux_x64")
+                                 .at("version")
+                                 .get_ref<const std::string &>()) {}
+
+QnxShutdownMonitor::QnxShutdownMonitor(Json endpoint, std::uint64_t generation,
+                                       std::string_view expected_version)
     : impl_(std::make_unique<Impl>()) {
+    impl_->expected_version = qemu_version_components(expected_version);
     impl_->endpoint = std::move(endpoint);
     impl_->generation = generation;
     impl_->channel = std::make_unique<QnxShutdownChannel>(impl_->endpoint);
@@ -128,8 +171,15 @@ void QnxShutdownMonitor::connect_owned(std::int64_t pid,
         p.channel->verify(verify_owner);
         const auto greeting = Json::parse(p.line(deadline));
         const auto &version = greeting.at("QMP").at("version").at("qemu");
-        p.require(version.at("major") == 11 && version.at("minor") == 1 &&
-                  version.at("micro") == 2);
+        const auto matches = [&](const char *component, unsigned expected) {
+            const auto &value = version.at(component);
+
+            return value.is_number_integer() && value == expected;
+        };
+
+        p.require(matches("major", p.expected_version[0]) &&
+                  matches("minor", p.expected_version[1]) &&
+                  matches("micro", p.expected_version[2]));
         p.send("{\"execute\":\"qmp_capabilities\",\"id\":\"shutdown-events\"}\n", deadline);
         bool acknowledged = false;
 

@@ -825,8 +825,14 @@ void Session::configure_qnx_event_monitor(ProcessSpec &qemu, const std::string &
             throw VoyemuError("QMP_EVENTS", "no owned loopback event port available");
         }
 
+        // Persistent storage verified the file backend and digest of this executable. A native
+        // diagnostic uses the macOS engine and its pinned recipe instead of the Windows backend.
+        const auto &version = cluster_boot_spec_.contains("diagnostic_native")
+                                      ? qnx_host_catalog().at("macos_arm64").at("version")
+                                      : cluster_boot_spec_.at("qnx_file_backend").at("version");
         qnx_shutdown_monitor_ = std::make_unique<QnxShutdownMonitor>(
-                Json{{"host", "127.0.0.1"}, {"port", qnx_events_port_}}, cluster_generation_ + 1);
+                Json{{"host", "127.0.0.1"}, {"port", qnx_events_port_}}, cluster_generation_ + 1,
+                version.get_ref<const std::string &>());
         qemu.arguments.insert(qemu.arguments.end(),
                               {"-qmp", "tcp:127.0.0.1:" + std::to_string(qnx_events_port_) +
                                                ",server=on,wait=off"});

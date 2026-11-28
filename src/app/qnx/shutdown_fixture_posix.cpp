@@ -65,14 +65,6 @@ inline Json line(int fd) {
     }
 }
 
-inline std::string greeting(bool wrong = false) {
-    return Json{{"QMP",
-                 {{"version",
-                   {{"qemu", {{"major", 11}, {"minor", 1}, {"micro", wrong ? 3 : 2}}}}}}}}
-                   .dump() +
-           "\n";
-}
-
 int run(int argc, char **argv) {
     need(argc >= 8);
     std::signal(SIGPIPE, SIG_IGN);
@@ -123,7 +115,7 @@ int run(int argc, char **argv) {
         other << "foreign replacement";
     }
 
-    send(event_fd, greeting(scenario == "version"));
+    send(event_fd, greeting(scenario));
     const auto capabilities = line(event_fd);
     need(capabilities.at("execute") == "qmp_capabilities");
     Json acknowledgement{{"id", capabilities.at("id")}};

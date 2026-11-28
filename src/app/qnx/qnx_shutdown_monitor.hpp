@@ -9,6 +9,8 @@ namespace voyemu {
 class QnxShutdownMonitor {
 public:
     QnxShutdownMonitor(Json endpoint, std::uint64_t generation);
+    // A different engine version must come from an already verified launch capability or recipe.
+    QnxShutdownMonitor(Json endpoint, std::uint64_t generation, std::string_view expected_version);
     ~QnxShutdownMonitor();
     void connect_owned(std::int64_t pid, const std::function<void()> &verify_owner = {});
     void drain();
