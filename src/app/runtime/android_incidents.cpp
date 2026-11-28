@@ -331,6 +331,17 @@ struct AndroidIncidents::Impl {
         c.dirty = false;
     }
 
+    void publish_pending() {
+        // Finalize candidates assembled from complete frames before changing their
+        // boot. Pending bytes and unconfirmed debuggerd sections are discarded by
+        // the caller.
+        for (auto &candidate : candidates) {
+            if (candidate.dirty) {
+                publish(candidate);
+            }
+        }
+    }
+
     void expire(std::int64_t now) {
         for (auto &c : candidates) {
             const auto settle = c.kind == "am_crash" ? 400 : 150;
@@ -661,6 +672,7 @@ void AndroidIncidents::observe_boot(std::string_view id, std::uint64_t generatio
     const bool changed = !s.last_boot.empty() && (s.last_boot != id || s.generation != generation);
 
     if (changed) {
+        s.publish_pending();
         s.gap("boot_changed", Json::array({name_text, name_events}), s.last_boot, id);
     }
 
@@ -676,6 +688,7 @@ void AndroidIncidents::boot_unavailable(std::string_view reason) {
     std::lock_guard lock(s.mutex);
 
     if (!s.boot.empty()) {
+        s.publish_pending();
         s.gap(reason, Json::array({name_text, name_events}), s.boot);
         s.boot.clear();
         s.candidates.clear();
@@ -695,6 +708,7 @@ void AndroidIncidents::close() {
     auto &s = *impl_;
     std::lock_guard lock(s.mutex);
 
+    s.publish_pending();
     s.closed = true;
     s.boot.clear();
     s.candidates.clear();

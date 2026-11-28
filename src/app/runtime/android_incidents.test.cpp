@@ -165,6 +165,94 @@ void events_disconnect_preserves_text_assembly() {
            report.at("id") != java.at("id"));
 }
 
+enum class Retirement {
+    replace_boot,
+    lose_boot,
+    close
+};
+
+void retirement_publishes_accepted_frames(Retirement retirement) {
+    AndroidIncidents monitor("test-session", "test-stream");
+
+    monitor.observe_boot(first_boot, 7);
+    assert(monitor.ingest(IncidentSource::text, text("unrelated", "old"), 0));
+    assert(monitor.ingest(IncidentSource::events, activity_report(false), 0));
+
+    const auto baseline = monitor.read({}, 16, 0).at("cursor");
+    const auto crash = java_fatal();
+    assert(monitor.ingest(IncidentSource::text, crash, 100));
+    assert(monitor.ingest(IncidentSource::events, activity_report(true), 110));
+    assert(monitor.ingest(IncidentSource::text, crash.substr(0, crash.size() - 1), 120));
+    assert(monitor.read(baseline, 16, 0).at("entries").empty());
+
+    switch (retirement) {
+    case Retirement::replace_boot:
+        monitor.observe_boot(second_boot, 8);
+        break;
+    case Retirement::lose_boot:
+        monitor.boot_unavailable("boot_unverified");
+        break;
+    case Retirement::close:
+        monitor.close();
+        break;
+    }
+
+    const bool closed = retirement == Retirement::close;
+    const auto page = monitor.read(baseline, 16, 0);
+    const auto &entries = page.at("entries");
+    assert(entries.size() == (closed ? 2 : 3));
+    assert(entries.at(0).at("incident").at("kind") == "java_fatal");
+    assert(entries.at(1).at("incident").at("kind") == "am_anr");
+
+    for (const auto &entry : {entries.at(0), entries.at(1)}) {
+        assert(entry.at("change") == "opened");
+        assert(entry.at("incident").at("boot_id") == first_boot);
+        assert(entry.at("incident").at("android_generation") == "7");
+    }
+
+    if (!closed) {
+        const auto &boundary = entries.at(2);
+        assert(boundary.at("type") == "gap" && boundary.at("boot_before") == first_boot);
+        assert(boundary.at("reason") ==
+               (retirement == Retirement::replace_boot ? "boot_changed" : "boot_unverified"));
+    }
+
+    assert(monitor.read(page.at("cursor"), 16, 0).at("entries").empty());
+}
+
+void reconnect_discards_retained_frames_and_keeps_new_frames() {
+    AndroidIncidents monitor("test-session", "test-stream");
+
+    monitor.observe_boot(first_boot, 7);
+    const auto crash = java_fatal();
+    assert(monitor.ingest(IncidentSource::text, text("unrelated", "old"), 0));
+    assert(monitor.ingest(IncidentSource::text, crash, 100));
+    assert(monitor.ingest(IncidentSource::text, crash.substr(0, crash.size() - 1), 110));
+    monitor.lost(IncidentSource::text, "transport_lost");
+
+    const auto before = monitor.read({}, 16, 0);
+    const auto &entries = before.at("entries");
+    assert(entries.size() == 2);
+    const auto &original = entries.at(0).at("incident");
+    assert(original.at("kind") == "java_fatal" && original.at("boot_id") == first_boot);
+    assert(entries.at(1).at("type") == "gap" && entries.at(1).at("reason") == "transport_lost");
+
+    // A new stream can return the previous tail first. The following fatal is
+    // live.
+    assert(monitor.ingest(IncidentSource::text, crash.substr(0, 13), 120));
+    assert(monitor.ingest(IncidentSource::text, crash.substr(13), 130));
+    const auto fresh = text("AndroidRuntime", "FATAL EXCEPTION: main", 25008, 25008, 1795766870);
+    assert(monitor.ingest(IncidentSource::text, fresh, 140));
+    monitor.flush(500);
+    const auto after = monitor.read(before.at("cursor"), 16, 0);
+    const auto &reconnected = after.at("entries");
+    assert(reconnected.size() == 1);
+    const auto &incident = reconnected.at(0).at("incident");
+    assert(incident.at("id") != original.at("id") && incident.at("boot_id") == first_boot);
+    assert(incident.at("process").at("pid") == 25008);
+    assert(monitor.read(after.at("cursor"), 16, 0).at("entries").empty());
+}
+
 void native_boundaries_and_retention() {
     AndroidIncidents monitor("test-session", "test-stream", 3);
 
@@ -204,6 +292,10 @@ void native_boundaries_and_retention() {
 int main() try {
     fresh_only_and_updates();
     events_disconnect_preserves_text_assembly();
+    reconnect_discards_retained_frames_and_keeps_new_frames();
+    retirement_publishes_accepted_frames(Retirement::replace_boot);
+    retirement_publishes_accepted_frames(Retirement::lose_boot);
+    retirement_publishes_accepted_frames(Retirement::close);
     native_boundaries_and_retention();
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
