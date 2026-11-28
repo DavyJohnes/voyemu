@@ -106,12 +106,42 @@ inline bool qnx_native_frame_nonblank(std::span<const std::byte> data, std::size
            maxx - minx >= width / 2 && maxy - miny >= height / 3;
 }
 
+inline bool qnx_composed_screen_owner(const Json &owner) {
+    return owner.contains("screen_stream") && owner.at("screen_stream") == true;
+}
+
+inline bool qnx_acceptance_frame_owner(QnxGuestPlatform platform, const Json &owner,
+                                       Json &stable_owner) {
+    // A9 also supports the unsequenced OEM telltale BMP. The source-capture runtimes
+    // require the verified, sequenced readback of the composed display.
+    if (platform == QnxGuestPlatform::qinggan09) {
+        return true;
+    }
+
+    if (!stable_owner.is_null()) {
+        if (owner != stable_owner) {
+            throw VoyemuError("QNX_PACKAGE_ACCEPTANCE",
+                              "Screen producer changed during acceptance");
+        }
+
+        return true;
+    }
+
+    if (!qnx_composed_screen_owner(owner)) {
+        return false;
+    }
+
+    stable_owner = owner;
+
+    return true;
+}
+
 // Free acceptance is typed ACK plus an owned native frame after that revision.
 inline bool qnx_qinggan11_post_ack_frame(const Json &qnx, const Json &owner,
                                          const Json &stable_owner, std::uint64_t timestamp_ns,
                                          std::uint64_t minimum_source_revision,
                                          const Json &expected_projection) {
-    if (!owner.is_object() || owner != stable_owner ||
+    if (!owner.is_object() || owner != stable_owner || !qnx_composed_screen_owner(owner) ||
         owner.value("source", std::string{}) != "original-OEM-Screen-BMP" ||
         !qnx.contains("vehicle") || !qnx.at("vehicle").is_object() ||
         !qnx.contains("presentation") || !qnx.at("presentation").is_object()) {

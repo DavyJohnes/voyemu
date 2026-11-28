@@ -97,7 +97,8 @@ Json run(const std::filesystem::path &root, const std::string &profile,
                                                   profile);
     need(valid_profile_name(family), "valid QNX guest family required");
     const auto layout = qnx_runtime_layout(family, source);
-    const bool passion = layout.adapter == "sa8155-passion-21480";
+    const auto platform = qnx_adapter(layout.adapter).platform;
+    const bool passion = platform == QnxGuestPlatform::passion;
     const auto qnx_definition = read_private_json(qnx_profile, 128 * 1024);
     need(qnx_definition.at("hardware_adapter") == layout.adapter,
          "source adapter differs from profile");
@@ -372,28 +373,26 @@ Json run(const std::filesystem::path &root, const std::string &profile,
             const bool ack = qnx.contains("vehicle") &&
                              qnx.at("vehicle").value("status", std::string{}) ==
                                      "guest_acknowledged";
+            Json owner;
 
             if (ack && std::filesystem::is_regular_file(directory / "frame-owner.json")) {
-                const auto owner = read_private_json(directory / "frame-owner.json", 4096);
-                need(owner.at("source") == "original-OEM-Screen-BMP",
+                auto candidate = read_private_json(directory / "frame-owner.json", 4096);
+                need(candidate.at("source") == "original-OEM-Screen-BMP",
                      "frame is not original QNX Screen");
 
-                if (!layout.projection.is_null()) {
-                    if (stable_owner.is_null() ||
-                        (!probe_revision && !stable_owner.value("screen_stream", false) &&
-                         owner.value("screen_stream", false))) {
-                        stable_owner = owner;
-                        bright_since.reset();
-                    } else {
-                        need(owner == stable_owner, "Screen producer changed during acceptance");
-                    }
-                }
-
-                const auto producer = owner.at("producer_address");
+                const auto &producer = candidate.at("producer_address");
                 need(qnx.contains("producers") &&
                              std::find(qnx.at("producers").begin(), qnx.at("producers").end(),
                                        producer) != qnx.at("producers").end(),
                      "frame producer not owned by this session");
+
+                if (qnx_acceptance_frame_owner(platform, candidate, stable_owner)) {
+                    owner = std::move(candidate);
+                }
+            }
+
+            if (!owner.is_null()) {
+                const auto &producer = owner.at("producer_address");
 
                 if (const auto frame = reader.read_latest()) {
                     if (!layout.projection.is_null() &&
@@ -494,6 +493,7 @@ Json run(const std::filesystem::path &root, const std::string &profile,
                                              {"width", 1920},
                                              {"height", 720},
                                              {"source", owner.at("source")},
+                                             {"screen_stream", qnx_composed_screen_owner(owner)},
                                              {"producer_address", producer}};
                         evidence["live_status"] = {{"qnx", qnx},
                                                    {"qnx_pid", status.at("qnx_pid")},

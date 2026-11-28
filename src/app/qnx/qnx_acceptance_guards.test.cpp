@@ -213,8 +213,10 @@ int main() try {
     }
 
     assert(local_entries == 3);
-    const Json owner = {
-            {"schema", 1}, {"source", "original-OEM-Screen-BMP"}, {"producer_address", 0x50010000}};
+    const Json owner = {{"schema", 1},
+                        {"source", "original-OEM-Screen-BMP"},
+                        {"producer_address", 0x50010000},
+                        {"screen_stream", true}};
     const auto projection = qnx_mcu_projection(QnxGuestAdapter::sa8155_qinggan11_731);
     Json delivery = {{"vehicle",
                       {{"status", "guest_acknowledged"},
@@ -233,6 +235,42 @@ int main() try {
     // Each adapter names itself, so the equal scopes of the two firmwares stay distinct.
     assert(!qnx_qinggan11_post_ack_frame(delivery_611, owner, owner, 101, 2, projection));
     assert(!qnx_qinggan11_post_ack_frame(delivery, owner, owner, 101, 2, projection_611));
+
+    auto provisional = owner;
+    provisional.erase("screen_stream");
+    provisional["producer_address"] = 0x50001000;
+    assert(!qnx_qinggan11_post_ack_frame(delivery, provisional, provisional, 101, 2, projection));
+    assert(!qnx_qinggan11_post_ack_frame(delivery_611, provisional, provisional, 101, 2,
+                                         projection_611));
+
+    for (const auto adapter :
+         {QnxGuestAdapter::sa8155_qinggan11_611, QnxGuestAdapter::sa8155_qinggan11_731,
+          QnxGuestAdapter::sa8155_passion_21480}) {
+        const auto platform = qnx_adapter(adapter).platform;
+        Json stable;
+        assert(!qnx_acceptance_frame_owner(platform, provisional, stable) && stable.is_null());
+        auto unverified = owner;
+        unverified["screen_stream"] = false;
+        assert(!qnx_acceptance_frame_owner(platform, unverified, stable) && stable.is_null());
+        unverified["screen_stream"] = 1;
+        assert(!qnx_acceptance_frame_owner(platform, unverified, stable) && stable.is_null());
+        assert(qnx_acceptance_frame_owner(platform, owner, stable) && stable == owner);
+        assert(qnx_acceptance_frame_owner(platform, owner, stable));
+
+        auto other = owner;
+        other["producer_address"] = 0x50002000;
+        bool producer_rejected = false;
+        try {
+            (void)qnx_acceptance_frame_owner(platform, other, stable);
+        } catch (const VoyemuError &error) {
+            producer_rejected = error.code() == "QNX_PACKAGE_ACCEPTANCE";
+        }
+
+        assert(producer_rejected && stable == owner);
+    }
+
+    Json legacy;
+    assert(qnx_acceptance_frame_owner(QnxGuestPlatform::qinggan09, provisional, legacy));
 
     std::vector<std::byte> sparse(1920 * 720 * 4);
     assert(!qnx_native_frame_nonblank(sparse, 1920, 720));
