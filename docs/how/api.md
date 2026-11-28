@@ -126,11 +126,14 @@ Session operations need a prepared machine with its pinned dependencies; the ava
 | `with_cluster` | Starts the cluster | `false` |
 | `seconds` | 1..3600, the QNX run limit with `with_cluster: true` | No limit |
 | `background` | Window in the background | `true` |
+| `home_policy` | `profile` or `guest`. Choose HOME using the profile or let Android select and start it | `profile` |
 | `machine` | A `machines/<machine>/` directory whose manifest references `profile` | — |
 | `machine_path` | A relative or absolute path to a prepared machine, also outside the project | — |
 | `providers` | Up to four absolute provider manifest paths | — |
 
 `machine` and `machine_path` are mutually exclusive (`MACHINE_ARGUMENT`). A relative `machine_path` resolves against the working directory of the API process, and the machine manifest must reference the requested `profile`. The session is created with the canonical machine path; the response keeps `machine`, the canonical `machine_seed` and `machine_manifest_sha256`. The `seconds` field is also available in `test.run.start`. An Android-only machine rejects `with_cluster: true`.
+
+On a dual-display Passion machine on Linux or macOS, `guest` lets Android select and start both HOME activities. Voyemu starts the profile services and the SDK display provider. It reports presentation readiness once the selected HOME is visible on display 0 and both guest displays are present. Where available, Voyemu also checks the host canvas. Check the secondary HOME and its frame separately. See [launch options](launch.md#launch-options).
 
 Preflight admits a registered portable machine before local launch settings exist: the launcher checks the manifest and the required host tool bindings, then activates the machine. `scenario` does not select Quick Boot: `session.status` reports the actual mode under `deliveries`. There is no forced cold boot instead of Quick Boot and no restore-required mode.
 
