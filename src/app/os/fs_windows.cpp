@@ -75,7 +75,11 @@ bool rename_exclusive(const std::filesystem::path &from, const std::filesystem::
                          MOVEFILE_WRITE_THROUGH) != 0;
 }
 
-ExclusiveFile::ExclusiveFile(const std::filesystem::path &path, bool share_read, Owner owner) {
+ExclusiveFile::ExclusiveFile(const std::filesystem::path &path, bool share_read, Owner owner)
+    : ExclusiveFile(path, share_read, owner, Retention::ordinary) {}
+
+ExclusiveFile::ExclusiveFile(const std::filesystem::path &path, bool share_read, Owner owner,
+                             Retention) {
     std::optional<detail::PrivateStateSecurity> security;
 
     if (owner == Owner::current_user) {
@@ -90,6 +94,16 @@ ExclusiveFile::ExclusiveFile(const std::filesystem::path &path, bool share_read,
     if (!open()) {
         const auto error = ::GetLastError();
         exists_ = error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS;
+    }
+}
+
+void ExclusiveFile::rotate_closed(const std::filesystem::path &path,
+                                  std::filesystem::file_time_type modified) {
+    std::error_code ignored;
+
+    if (std::filesystem::last_write_time(path, ignored) == modified && !ignored) {
+        // ExclusiveFile holds a handle without FILE_SHARE_DELETE for its lifetime.
+        ::DeleteFileW(win32_file_path(path).c_str());
     }
 }
 

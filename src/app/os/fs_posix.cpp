@@ -67,10 +67,63 @@ int open_ordinary_input(const std::filesystem::path &path) {
 }
 } // namespace
 
-ExclusiveFile::ExclusiveFile(const std::filesystem::path &path, bool share_read, Owner)
+ExclusiveFile::ExclusiveFile(const std::filesystem::path &path, bool share_read, Owner owner)
+    : ExclusiveFile(path, share_read, owner, Retention::ordinary) {}
+
+ExclusiveFile::ExclusiveFile(const std::filesystem::path &path, bool share_read, Owner,
+                             Retention retention)
     : handle_(::open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600)),
       exists_(handle_ < 0 && errno == EEXIST) {
     (void)share_read; // POSIX does not exclude readers of an open file.
+
+    if (retention != Retention::while_open || !open()) {
+        return;
+    }
+
+    // A rotation may claim our new inode before the writer locks it. Do not publish an open
+    // handle to a removed name. A concurrent rotation makes the caller try its next suffix.
+    if (::flock(int(handle_), LOCK_EX | LOCK_NB) != 0) {
+        exists_ = errno == EWOULDBLOCK;
+        close();
+
+        return;
+    }
+
+    struct stat file{};
+
+    if (::fstat(int(handle_), &file) != 0) {
+        close();
+    } else if (file.st_nlink == 0) {
+        exists_ = true;
+        close();
+    }
+}
+
+void ExclusiveFile::rotate_closed(const std::filesystem::path &path,
+                                  std::filesystem::file_time_type modified) {
+    const auto expected = owned_file_object(path, false).object;
+
+    if (!expected) {
+        return;
+    }
+
+    const auto fd = ::open(path.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+
+    if (fd < 0) {
+        return;
+    }
+
+    struct stat file{};
+    std::error_code ignored;
+
+    if (::flock(fd, LOCK_EX | LOCK_NB) == 0 && ::fstat(fd, &file) == 0 &&
+        *expected == FileObject{std::uint64_t(file.st_dev), std::uint64_t(file.st_ino)} &&
+        owned_file_object(path, false).object == expected &&
+        std::filesystem::last_write_time(path, ignored) == modified && !ignored) {
+        ::unlink(path.c_str());
+    }
+
+    ::close(fd);
 }
 
 bool create_private_file(const std::filesystem::path &path) {

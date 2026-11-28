@@ -30,14 +30,24 @@ public:
         current_user
     };
 
+    enum class Retention {
+        ordinary,
+        while_open
+    };
+
     explicit ExclusiveFile(const std::filesystem::path &path, bool share_read = false,
                            Owner owner = Owner::default_owner);
+    ExclusiveFile(const std::filesystem::path &path, bool share_read, Owner owner,
+                  Retention retention);
+    // Removes an unchanged file unless a writer with Retention::while_open still holds it.
+    static void rotate_closed(const std::filesystem::path &path,
+                              std::filesystem::file_time_type modified);
     ~ExclusiveFile();
     ExclusiveFile(const ExclusiveFile &) = delete;
     ExclusiveFile &operator=(const ExclusiveFile &) = delete;
     bool open() const;
 
-    // Whether creation failed because the name was already taken, rather than an I/O failure.
+    // Whether creation lost this name to a collision or a concurrent rotation.
     bool already_exists() const {
         return exists_;
     }

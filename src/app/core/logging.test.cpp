@@ -49,22 +49,24 @@ int write_command_log(const std::string &writer) {
     return 0;
 }
 
+std::future<void> launch_log_writer(const std::filesystem::path &directory, const char *name) {
+    ProcessSpec spec{.executable = os::executable_path(),
+                     .arguments = {"--writer", name},
+                     .directory = directory};
+
+    return std::async(std::launch::async, [spec] {
+        const auto result = execute(spec, 12000);
+
+        if (result.exit_code != 0 || result.timed_out) {
+            throw std::runtime_error("log writer failed: " + result.output);
+        }
+    });
+}
+
 void concurrent_writers(const std::filesystem::path &directory) {
     ensure_private_directory(directory);
-    const auto launch = [&](const char *name) {
-        ProcessSpec spec{.executable = os::executable_path(),
-                         .arguments = {"--writer", name},
-                         .directory = directory};
-
-        return std::async(std::launch::async, [spec] {
-            const auto result = execute(spec, 12000);
-
-            if (result.exit_code != 0 || result.timed_out) {
-                throw std::runtime_error("log writer failed: " + result.output);
-            }
-        });
-    };
-    auto first = launch("first"), second = launch("second");
+    auto first = launch_log_writer(directory, "first");
+    auto second = launch_log_writer(directory, "second");
     await_file(directory / "first.ready");
     await_file(directory / "second.ready");
     std::ofstream(directory / "release").close();
@@ -92,6 +94,65 @@ void concurrent_writers(const std::filesystem::path &directory) {
                                                       {"second before", "second after"}}) {
         throw std::runtime_error("same-second command writers did not keep distinct records");
     }
+}
+
+void rotation_preserves_live_writer(const std::filesystem::path &directory) {
+    ensure_private_directory(directory);
+    auto writer = launch_log_writer(directory, "active");
+    await_file(directory / "active.ready");
+    std::filesystem::path active;
+
+    for (const auto &entry : std::filesystem::directory_iterator(directory)) {
+        if (entry.path().extension() == ".log") {
+            active = entry.path();
+            break;
+        }
+    }
+
+    assert(!active.empty());
+    const auto later = std::filesystem::file_time_type::clock::now() + 1h;
+
+    for (int i = 0; i < 22; ++i) {
+        const auto closed = directory / ("completed-" + std::to_string(i) + ".log");
+        std::ofstream(closed) << "{}\n";
+        std::filesystem::last_write_time(closed, later + std::chrono::seconds(i));
+    }
+
+    const auto rotation = open_file(directory, "build");
+    const bool active_kept = std::filesystem::exists(active);
+    const bool old_pruned = !std::filesystem::exists(directory / "completed-0.log");
+    std::ofstream(directory / "release").close();
+    writer.get();
+
+    if (rotation.empty() || !old_pruned) {
+        throw std::runtime_error("rotation failed to prune the older completed logs");
+    }
+
+    if (!active_kept) {
+        throw std::runtime_error("rotation removed the active command's published log path");
+    }
+
+    std::ifstream stream(active);
+    std::vector<std::string> messages;
+
+    for (std::string line; std::getline(stream, line);) {
+        messages.push_back(Json::parse(line).at("message").get<std::string>());
+    }
+
+    stream.close();
+
+    if (messages != std::vector<std::string>{"active before", "active after"}) {
+        throw std::runtime_error("rotation lost records from an active command");
+    }
+
+    assert(!open_file(directory, "build").empty());
+    std::size_t remaining = 0;
+
+    for (const auto &entry : std::filesystem::directory_iterator(directory)) {
+        remaining += entry.path().extension() == ".log";
+    }
+
+    assert(remaining == 20 && !std::filesystem::exists(active));
 }
 } // namespace
 
@@ -203,6 +264,7 @@ int main(int argc, char **argv) try {
         }
     } cleanup{directory};
     concurrent_writers(directory / "concurrent");
+    rotation_preserves_live_writer(directory / "rotation");
     const auto past = std::filesystem::file_time_type::clock::now() - std::chrono::hours(1);
 
     for (int i = 0; i < 25; ++i) {

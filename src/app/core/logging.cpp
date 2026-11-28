@@ -58,8 +58,9 @@ std::filesystem::path open_file(const std::filesystem::path &directory, std::str
         for (std::size_t suffix = 0;; ++suffix) {
             const auto slot = suffix == 0 ? stem : stem + "-" + std::to_string(suffix);
             path = directory / (slot + ".log");
-            auto file = std::make_unique<os::ExclusiveFile>(path, true,
-                                                            os::ExclusiveFile::Owner::current_user);
+            auto file = std::make_unique<os::ExclusiveFile>(
+                    path, true, os::ExclusiveFile::Owner::current_user,
+                    os::ExclusiveFile::Retention::while_open);
 
             if (file->open()) {
                 journal() = std::move(file);
@@ -74,8 +75,17 @@ std::filesystem::path open_file(const std::filesystem::path &directory, std::str
     std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
 
     for (const auto &entry : std::filesystem::directory_iterator(directory)) {
-        if (entry.is_regular_file() && !entry.is_symlink() && entry.path().extension() == ".log") {
-            files.emplace_back(entry.last_write_time(), entry.path());
+        std::error_code ignored;
+
+        if (entry.path().extension() != ".log" ||
+            !std::filesystem::is_regular_file(entry.symlink_status(ignored))) {
+            continue;
+        }
+
+        const auto modified = entry.last_write_time(ignored);
+
+        if (!ignored) {
+            files.emplace_back(modified, entry.path());
         }
     }
 
@@ -88,11 +98,9 @@ std::filesystem::path open_file(const std::filesystem::path &directory, std::str
         return left.first != right.first ? left.first > right.first : left.second > right.second;
     });
 
-    // Removal is best effort; a host can refuse to remove an open file.
     for (std::size_t i = kept_files; i < files.size(); ++i) {
-        std::error_code ignored;
-
-        std::filesystem::remove(files[i].second, ignored);
+        const auto &[modified, old] = files[i];
+        os::ExclusiveFile::rotate_closed(old, modified);
     }
 
     return path;
