@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <exception>
 #include <future>
 #include <numeric>
@@ -253,8 +254,20 @@ template <class Run> void adb(const Peer &peer, Run run) {
     packet(peer, cnxn, version, maximum_payload,
            "device::ro.product.name=VoyemuFixture;features=shell_v2");
 
+    std::deque<Packet> pending_opens;
+    const auto next_request = [&] {
+        if (pending_opens.empty()) {
+            return packet(peer, 1h);
+        }
+
+        auto request = std::move(pending_opens.front());
+        pending_opens.pop_front();
+
+        return request;
+    };
+
     for (std::uint32_t id = 1;; ++id) {
-        auto request = packet(peer, 1h);
+        auto request = next_request();
 
         // The host can consume a shell exit and close its stream before receiving
         // our CLSE. Late acknowledgments belong to the stream just completed.
@@ -287,7 +300,18 @@ template <class Run> void adb(const Peer &peer, Run run) {
                          framed);
         auto wait = [&](std::uint32_t wanted) {
             for (;;) {
-                const auto response = packet(peer);
+                auto response = packet(peer);
+
+                // The host can open a second stream before acknowledging this shell's output.
+                // The fixture serves commands in order on the same retained connection.
+                if (response.command == open && response.local && !response.remote) {
+                    if (pending_opens.size() >= 128) {
+                        throw Closed{};
+                    }
+
+                    pending_opens.push_back(std::move(response));
+                    continue;
+                }
 
                 if (response.remote && response.remote < id) {
                     if (response.command == wrte) {

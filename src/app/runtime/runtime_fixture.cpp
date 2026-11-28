@@ -87,6 +87,29 @@ int fixture_main(int argc, char **argv);
 
 int fixture_guest_command(const std::string &executable, const std::string &serial,
                           const std::string &command, std::string &output) {
+    constexpr std::string_view incident_logcat =
+            "set -e; boot=$(cat /proc/sys/kernel/random/boot_id); "
+            "printf 'VOYEMU_INCIDENT_BOOT %s\\n' \"$boot\"; exec logcat -B -T 1 -b ";
+
+    if (command.starts_with(incident_logcat)) {
+        const auto buffers = std::string_view(command).substr(incident_logcat.size());
+
+        if (buffers == "main -b system -b crash" || buffers == "events") {
+            std::string boot;
+            const auto status = fixture_guest_command(executable, serial,
+                                                      "cat /proc/sys/kernel/random/boot_id", boot);
+
+            if (status) {
+                return status;
+            }
+
+            output += "VOYEMU_INCIDENT_BOOT " + boot;
+
+            // The synthetic guest has no logcat. Exit this shell without dropping adbd.
+            return 127;
+        }
+    }
+
     if (command == voyemu::windows_framework_probe_command()) {
         output += "activity:Service activity: found\npackage:Service package: found\nboot:1\n";
 

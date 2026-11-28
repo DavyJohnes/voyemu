@@ -1361,15 +1361,28 @@ int main(int argc, char **argv) try {
                                                     android_boot_id_valid(boot) &&
                                                     boot != external_boot,
                                             "external guest reboot did not preserve the SDK process");
-                                    external_boot = boot;
-                                    observed = true;
-                                    break;
+                                    const auto logs = operation("session.logs",
+                                                                {{"source", "incidents"},
+                                                                 {"system", "multimedia"},
+                                                                 {"timeout_ms", 0}});
+                                    const auto &sources = logs.at("sources");
+
+                                    if (logs.at("boot").is_object() &&
+                                        logs.at("boot").at("id") == boot &&
+                                        sources.at("logcat_text").at("reason") == "stream_ended" &&
+                                        sources.at("logcat_events").at("reason") ==
+                                                "stream_ended") {
+                                        external_boot = boot;
+                                        observed = true;
+                                        break;
+                                    }
                                 }
 
                                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
                             } while (std::chrono::steady_clock::now() < deadline);
 
-                            require(observed, "external guest reboot was not observed");
+                            require(observed,
+                                    "external guest reboot or clean exit from fixture logcat was not observed");
                         }
 
                         const auto request_id = random_token();
