@@ -10,6 +10,7 @@
 #include <vector>
 namespace voyemu {
 inline constexpr std::uint64_t qnx_acceptance_disk_reserve = 8ULL << 30;
+unsigned qnx_acceptance_qmp_port(const Json &request);
 
 inline bool qnx_acceptance_disk_reserve_available(std::uint64_t available) {
     return available >= qnx_acceptance_disk_reserve;

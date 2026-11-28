@@ -28,23 +28,24 @@ unsigned select_machine_console_port(unsigned preferred, Available available, Le
     throw VoyemuError("HOST_PORTS_BUSY", "no free Android console, ADB and gRPC tuple");
 }
 
-template <class Available>
-unsigned select_machine_qmp_port(unsigned preferred, unsigned console, Available available) {
-    const auto free = [&](unsigned port) {
-        return port >= 1024 && port <= 65535 && port != console && port != console + 1 &&
-               port != console + 30000 && available(port);
-    };
-
-    if (free(preferred)) {
+template <class Available> unsigned select_free_qmp_port(unsigned preferred, Available available) {
+    if (preferred >= 1024 && preferred <= 65535 && available(preferred)) {
         return preferred;
     }
 
     for (unsigned port = 45995; port <= 46123; ++port) {
-        if (port != preferred && free(port)) {
+        if (port != preferred && available(port)) {
             return port;
         }
     }
 
     throw VoyemuError("HOST_PORTS_BUSY", "no free QMP port");
+}
+
+template <class Available>
+unsigned select_machine_qmp_port(unsigned preferred, unsigned console, Available available) {
+    return select_free_qmp_port(preferred, [&](unsigned port) {
+        return port != console && port != console + 1 && port != console + 30000 && available(port);
+    });
 }
 } // namespace voyemu

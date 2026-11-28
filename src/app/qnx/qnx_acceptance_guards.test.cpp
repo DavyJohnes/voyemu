@@ -1,4 +1,5 @@
 #include "error.hpp"
+#include "os/socket.hpp"
 #include "process.hpp"
 #include "qnx_acceptance.hpp"
 #include "qnx_run_budget.hpp"
@@ -11,7 +12,51 @@
 #include <string_view>
 using namespace voyemu;
 
+static void acceptance_qmp_port_selection() {
+    constexpr unsigned preferred = 5678;
+    const os::SocketLibrary sockets;
+
+    assert(sockets.error() == 0);
+    const os::SocketCloser listener{os::open_private_tcp_socket()};
+    assert(listener.socket != os::no_socket);
+    assert(os::exclusive_address(listener.socket));
+
+    if (tcp_port_free(preferred)) {
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = htons(preferred);
+
+        if (os::bind_socket(listener.socket, reinterpret_cast<const sockaddr *>(&address),
+                            sizeof address)) {
+            assert(os::listen_socket(listener.socket, 1));
+        }
+    }
+
+    assert(!tcp_port_free(preferred));
+    const auto alternative = qnx_acceptance_qmp_port(Json::object());
+    assert(alternative != preferred && tcp_port_free(alternative));
+    assert(qnx_acceptance_qmp_port(Json{{"qmp_port", alternative}}) == alternative);
+
+    for (const auto &denied : {Json(preferred), Json(-1), Json(1023), Json(65536),
+                               Json(alternative + 0.5), Json((1ULL << 32) + alternative)}) {
+        bool rejected = false;
+        try {
+            (void)qnx_acceptance_qmp_port(Json{{"qmp_port", denied}});
+        } catch (const VoyemuError &error) {
+            rejected = error.code() == "QNX_PACKAGE_ACCEPTANCE";
+        }
+
+        assert(rejected);
+    }
+
+    assert(!tcp_port_free(preferred));
+    std::cout
+            << "QNX cold acceptance selects a free loopback QMP port and honours explicit ports\n";
+}
+
 int main() try {
+    acceptance_qmp_port_selection();
     assert(qnx_source_acceptance_seconds(QnxEngine::hvf) == 90);
     assert(qnx_source_acceptance_seconds(QnxEngine::tcg_file) == 10800);
     // HVF keeps its host deadlines; TCG stretches them by the ratio of the acceptance budgets.

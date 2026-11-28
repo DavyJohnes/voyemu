@@ -3,6 +3,7 @@
 #include "check.hpp"
 #include "error.hpp"
 #include "frame_transport.hpp"
+#include "machine_host_ports.hpp"
 #include "ordinary_path.hpp"
 #include "os/fs.hpp"
 #include "os/platform.hpp"
@@ -191,9 +192,7 @@ Json run(const std::filesystem::path &root, const std::string &profile,
     }
 
     // Windows reaches QMP over a loopback TCP port, POSIX hosts over a Unix socket.
-    const unsigned qmp_port = os::host_windows ? request.value("qmp_port", 5678u) : 0;
-    need(!os::host_windows || (qmp_port >= 1024 && qmp_port <= 65535 && tcp_port_free(qmp_port)),
-         "fresh owned QMP port required");
+    const unsigned qmp_port = windows ? qnx_acceptance_qmp_port(request) : 0;
     const auto capability = tools.at("qemu").value("qnx_file_backend", Json::object());
     const bool verified_file_backend = windows && qnx_file_backend_supported(capability, qemu_pin);
     need(!windows || verified_file_backend,
@@ -633,6 +632,22 @@ Json run(const std::filesystem::path &root, const std::string &profile,
     }
 }
 } // namespace
+
+unsigned qnx_acceptance_qmp_port(const Json &request) {
+    if (!request.contains("qmp_port")) {
+        return select_free_qmp_port(5678, [](unsigned port) {
+            return tcp_port_free(port);
+        });
+    }
+
+    const auto &value = request.at("qmp_port");
+    need(value.is_number_integer() && value >= 1024 && value <= 65535,
+         "explicit QMP port must be an integer in 1024–65535");
+    const auto port = value.get<unsigned>();
+    need(tcp_port_free(port), "fresh owned QMP port required");
+
+    return port;
+}
 
 Json accept_qnx_images(const std::filesystem::path &root, const std::string &profile,
                        const std::filesystem::path &request, const std::filesystem::path &output,
