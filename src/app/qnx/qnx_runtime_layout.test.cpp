@@ -104,6 +104,19 @@ int main() try {
     Json passion_forwarded;
     qnx_runtime_metadata(passion_forwarded, qnx_portable_layout(passion_profile, passion_network));
     assert(passion_forwarded.at("interguest_network") == qnx_passion_interguest_contract());
+    const auto gateway_file = std::filesystem::temp_directory_path() / "qnx/someip-gateway.json";
+    const auto gateway_pin = std::string(64, 'a');
+    const auto network_layout = qnx_portable_layout(passion_profile, passion_network);
+    Json network_launch = {
+            {"pins", Json::array({{{"path", gateway_file.string()}, {"sha256", gateway_pin}}})}};
+    qnx_runtime_launch_metadata(network_launch, network_layout);
+    assert((network_launch.value("someip_gateway", Json{}) ==
+            Json{{"file", gateway_file.string()}, {"sha256", gateway_pin}}));
+    // A networked Passion launch must not start without its pinned contract.
+    Json incomplete_launch = {{"pins", Json::array()}};
+    rejects([&] {
+        qnx_runtime_launch_metadata(incomplete_launch, network_layout);
+    });
     passion_network["interguest_network"]["address"] = "10.0.2.2";
     rejects([&] {
         qnx_runtime_layout(passion_profile, passion_network);

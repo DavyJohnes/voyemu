@@ -22,4 +22,6 @@ In the vehicle the multimedia and the cluster share a network and talk over QNET
 
 The link also has a mailbox in the QNX RAM. Through it the host carries the host UTC time to QNX and sends the `flush` request: before the host pauses or stops QNX, the guest syncs and remounts its storage and answers with an ACK and a status. A `flush` that was sent but not answered has an unknown outcome, and the host does not repeat it automatically, see [errors](errors.md).
 
+The Passion supervisor's SOME/IP gateway offers the vehicle services and passes vehicle signals to QNX. The cold verification boot and the launch of a prepared machine both load the retained gateway configuration after checking its SHA-256.
+
 On Passion the multimedia side of the link is the vehicle's `eth0`. Once the emulator has moved its own network adapter into its router namespace, the link adapter takes the name `eth0`, and the OEM network setup runs unchanged: the OEM `config_vlan.sh` creates the 802.1Q interfaces `eth0.N`, the OEM product overlay gives EthernetService the vehicle's addresses, `172.30.100.3` on `eth0` and `172.16.11N.40` on `eth0.1N`, and five OEM `someipd` serve SOME/IP on `eth0.10` to `eth0.14`. Voyemu only checks that `eth0` has `172.30.100.3`.

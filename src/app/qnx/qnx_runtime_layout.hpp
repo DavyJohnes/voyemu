@@ -5,6 +5,8 @@
 #include "qnx_interguest_contract.hpp"
 #include "qnx_mcu_projection.hpp"
 #include "qnx_qinggan11_mcu_layout.hpp"
+#include <algorithm>
+#include <filesystem>
 #include <set>
 #include <stdexcept>
 #include <vector>
@@ -111,7 +113,7 @@ inline QnxRuntimeLayout qnx_runtime_layout(std::string_view profile, const Json 
         throw VoyemuError("QNX_LAYOUT", "Free MCU projection required");
     }
 
-    // Only the qinggan11 adapters project vehicle fields; the Passion cluster receives none.
+    // Only the qinggan11 adapters project vehicle fields through the MCU input.
     if (!free && metadata.contains("mcu_projection") && !metadata.at("mcu_projection").is_null()) {
         throw VoyemuError("QNX_LAYOUT", "unexpected MCU projection");
     }
@@ -232,9 +234,28 @@ inline void qnx_runtime_metadata(Json &target, const QnxRuntimeLayout &layout) {
 inline void qnx_runtime_launch_metadata(Json &target, const QnxRuntimeLayout &layout) {
     qnx_runtime_metadata(target, layout);
 
-    if (qnx_adapter(layout.adapter).platform == QnxGuestPlatform::passion &&
-        !layout.profile.empty()) {
+    if (qnx_adapter(layout.adapter).platform != QnxGuestPlatform::passion) {
+        return;
+    }
+
+    if (!layout.profile.empty()) {
         target["profile"] = layout.profile;
     }
+
+    if (layout.interguest_network.is_null()) {
+        return;
+    }
+
+    const auto &pins = target.at("pins");
+    const auto gateway = std::find_if(pins.begin(), pins.end(), [](const Json &entry) {
+        return std::filesystem::path(entry.at("path").get<std::string>()).filename() ==
+               "someip-gateway.json";
+    });
+
+    if (gateway == pins.end() || !sha256_text(gateway->at("sha256").get<std::string>())) {
+        throw VoyemuError("SOMEIP_GATEWAY_PIN", "pinned gateway contract required");
+    }
+
+    target["someip_gateway"] = {{"file", gateway->at("path")}, {"sha256", gateway->at("sha256")}};
 }
 } // namespace voyemu
