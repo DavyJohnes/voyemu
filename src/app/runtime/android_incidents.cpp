@@ -94,6 +94,8 @@ struct LogRecord {
 
 struct Candidate {
     std::string kind, process, code, summary, id;
+    IncidentSource anchor_source = IncidentSource::text;
+    std::uint64_t correlation_epoch = 0;
     std::uint32_t pid = 0, tid = 0, producer_pid = 0, producer_tid = 0;
     std::int64_t started = 0, updated = 0;
     unsigned revision = 0;
@@ -111,6 +113,7 @@ Candidate candidate(std::string_view kind, const LogRecord &r, std::int64_t now)
     Candidate c;
 
     c.kind = kind;
+    c.anchor_source = r.buffer == 2 ? IncidentSource::events : IncidentSource::text;
     c.producer_pid = c.pid = r.pid;
     c.producer_tid = c.tid = r.tid;
     c.time = r.time();
@@ -215,7 +218,7 @@ struct AndroidIncidents::Impl {
     std::mutex mutex;
     std::condition_variable changed;
     std::string session, stream, boot, last_boot;
-    std::uint64_t generation = 0, seq = 0, state = 0;
+    std::uint64_t generation = 0, seq = 0, state = 0, correlation_epoch = 0;
     std::size_t capacity, bytes = 0;
     bool closed = false;
     std::array<Reader, 2> readers;
@@ -269,9 +272,20 @@ struct AndroidIncidents::Impl {
 
     void lose(IncidentSource source, std::string_view reason) {
         if (reset_reader(source, reason)) {
-            // Candidates may contain facts from both readers. Discard them at the gap so an
-            // unrelated report after reconnect cannot enrich an old incident.
-            candidates.clear();
+            // Close the lost reader's assemblies and preserve the other reader's progress.
+            // Evidence on either side of the gap may belong to different incidents.
+            ++correlation_epoch;
+            const auto from_lost_source = [source](const auto &c) {
+                return c.anchor_source == source;
+            };
+
+            for (auto &c : candidates) {
+                if (from_lost_source(c) && c.dirty) {
+                    publish(c);
+                }
+            }
+
+            std::erase_if(candidates, from_lost_source);
             gap(reason, Json::array({name(source)}), boot);
         }
     }
@@ -282,6 +296,7 @@ struct AndroidIncidents::Impl {
             candidates.pop_front();
         }
 
+        value.correlation_epoch = correlation_epoch;
         candidates.push_back(std::move(value));
 
         return candidates.back();
@@ -353,9 +368,9 @@ struct AndroidIncidents::Impl {
 
         if (!report->anr && !report->code.empty() && !report->process.empty()) {
             for (auto &c : candidates) {
-                if (c.kind == "java_fatal" && c.pid == report->pid &&
-                    c.process == report->process && c.code == report->code &&
-                    now - c.started < 1000 &&
+                if (c.correlation_epoch == correlation_epoch && c.kind == "java_fatal" &&
+                    c.pid == report->pid && c.process == report->process &&
+                    c.code == report->code && now - c.started < 1000 &&
                     std::none_of(
                             c.evidence.begin(), c.evidence.end(),
                             [](const auto &item) {
@@ -393,11 +408,15 @@ struct AndroidIncidents::Impl {
     }
 
     void correlate_pending(Candidate &java, std::int64_t now) {
+        if (java.correlation_epoch != correlation_epoch) {
+            return;
+        }
+
         Candidate *report = nullptr;
 
         for (auto &c : candidates) {
-            if (c.pid != java.pid || c.process != java.process || c.code != java.code ||
-                now - c.started >= 1000) {
+            if (c.correlation_epoch != correlation_epoch || c.pid != java.pid ||
+                c.process != java.process || c.code != java.code || now - c.started >= 1000) {
                 continue;
             }
 

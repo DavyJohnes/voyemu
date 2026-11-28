@@ -132,6 +132,39 @@ void fresh_only_and_updates() {
            anr.at("reason").at("summary") == "Input dispatching timed out");
 }
 
+void events_disconnect_preserves_text_assembly() {
+    AndroidIncidents monitor("test-session", "test-stream");
+
+    monitor.observe_boot(first_boot, 7);
+    assert(monitor.ingest(IncidentSource::text, text("unrelated", "old"), 100));
+    assert(monitor.ingest(IncidentSource::events, activity_report(false), 100));
+    const auto baseline = monitor.read({}, 16, 0).at("cursor");
+
+    assert(monitor.ingest(IncidentSource::text, java_fatal(), 200));
+    monitor.lost(IncidentSource::events, "transport_lost");
+    assert(monitor.ingest(IncidentSource::text,
+                          text("AndroidRuntime", "at com.test.app.Activity.run(Activity.java:30)"),
+                          210));
+    const auto unavailable = monitor.read(baseline, 16, 0);
+    assert(unavailable.at("sources").at("logcat_text").at("status") == "ready" &&
+           unavailable.at("sources").at("logcat_events").at("status") == "unavailable");
+
+    assert(monitor.ingest(IncidentSource::events, activity_report(false), 220));
+    assert(monitor.ingest(IncidentSource::events, activity_report(false), 230));
+    monitor.flush(700);
+    const auto entries = monitor.read(baseline, 16, 0).at("entries");
+    assert(entries.size() == 3);
+    const auto &gap = entries.at(0);
+    assert(gap.at("type") == "gap" && gap.at("reason") == "transport_lost" &&
+           gap.at("sources") == nlohmann::json::array({"logcat_events"}));
+    const auto &java = entries.at(1).at("incident");
+    assert(java.at("kind") == "java_fatal" && java.at("stack").at("frames").size() == 2 &&
+           java.at("evidence").size() == 1);
+    const auto &report = entries.at(2).at("incident");
+    assert(report.at("kind") == "am_crash" && report.at("correlation") == "unresolved" &&
+           report.at("id") != java.at("id"));
+}
+
 void native_boundaries_and_retention() {
     AndroidIncidents monitor("test-session", "test-stream", 3);
 
@@ -170,6 +203,7 @@ void native_boundaries_and_retention() {
 
 int main() try {
     fresh_only_and_updates();
+    events_disconnect_preserves_text_assembly();
     native_boundaries_and_retention();
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
