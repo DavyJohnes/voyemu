@@ -5,12 +5,11 @@
 # Run from the checkout root before building.
 set -euo pipefail
 sums=${1:?SHA256SUMS path required}
-pins=src/app/toolchain.json
-version=$(jq -er '.optionalTools.uncrustify.version | strings' "$pins")
+version=$(cmake -DASSET=uncrustify -DFIELD=version -P src/dev/ci/host-asset-pin.cmake)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid Uncrustify version $version" >&2; exit 1; }
 lines=
 for host in darwin-arm64 linux-x64 win32-x64; do
-    sha=$(jq -er ".optionalTools.uncrustify.binaries.\"$host\".sha256 | strings" "$pins")
+    sha=$(cmake -DASSET=uncrustify -DHOST="$host" -DFIELD=sha256 -P src/dev/ci/host-asset-pin.cmake)
     [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid SHA-256 for $host" >&2; exit 1; }
     file="uncrustify-$version-$host"
     if [[ "$host" == win32-x64 ]]; then
@@ -24,7 +23,7 @@ base="https://github.com/voyemu/voyemu-deps/releases/download/$tag/"
 while read -r sha file; do
     host=${file#"uncrustify-$version-"}
     host=${host%.exe}
-    url=$(jq -er ".optionalTools.uncrustify.binaries.\"$host\".url | strings" "$pins")
+    url=$(cmake -DASSET=uncrustify -DHOST="$host" -DFIELD=url -P src/dev/ci/host-asset-pin.cmake)
     [[ "$url" == "$base$file" ]] || { echo "Uncrustify $host URL $url does not name $base$file" >&2; exit 1; }
 done <<< "${lines%$'\n'}"
 if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
