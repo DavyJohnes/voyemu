@@ -55,7 +55,7 @@ The `Runtime` install component of CMake holds the launcher, `notices/` and the 
 
 ## Homebrew
 
-On macOS arm64 and Linux x64, `brew install voyemu/tap/voyemu` installs the archive of the host from the latest stable release. The formula is `Formula/voyemu.rb` of the `voyemu/homebrew-tap` repository; `src/dev/release/homebrew/voyemu.rb.in` is its template, and `src/dev/release/homebrew.sh VERSION REPOSITORY SHA256SUMS OUTPUT` fills in the version, the archive URLs and their SHA-256. The formula keeps the launcher and `profiles/` in the keg and copies both to `var/voyemu` of the Homebrew prefix after every installation; `bin/voyemu` links that copy, so `var/voyemu` is the installation root and its `.local/` and `machines/` outlive upgrades. The test of the formula runs `voyemu --version`.
+On macOS arm64 and Linux x64, `brew install voyemu/tap/voyemu` installs the archive of the host from the latest stable release. The formula is `Formula/voyemu.rb` of the `voyemu/homebrew-tap` repository; `src/dev/release/homebrew/voyemu.rb.in` is its template, and `src/dev/release/homebrew.sh VERSION REPOSITORY SHA256SUMS OUTPUT` fills in the version, the archive URLs and their SHA-256. The formula keeps the launcher and `profiles/` in the keg and copies both to `var/voyemu` of the Homebrew prefix after every installation; `bin/voyemu` runs the copied launcher, so `var/voyemu` is the installation root and its `.local/` and `machines/` outlive upgrades. The test of the formula runs `voyemu --version`.
 
 ## Release assets
 

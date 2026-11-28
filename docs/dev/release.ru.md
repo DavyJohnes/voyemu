@@ -55,7 +55,7 @@ src/dev/release/archive.sh 1.0.0-beta1 linux-x64 .local/build/stage .local/build
 
 ## Homebrew
 
-На macOS arm64 и Linux x64 `brew install voyemu/tap/voyemu` устанавливает архив своего хоста из последнего стабильного релиза. Формула — `Formula/voyemu.rb` репозитория `voyemu/homebrew-tap`; `src/dev/release/homebrew/voyemu.rb.in` — её шаблон, а `src/dev/release/homebrew.sh VERSION REPOSITORY SHA256SUMS OUTPUT` подставляет версию, адреса архивов и их SHA-256. Формула хранит лаунчер и `profiles/` в своём каталоге (keg) и после каждой установки копирует их в `var/voyemu` префикса Homebrew; `bin/voyemu` ссылается на эту копию, поэтому `var/voyemu` становится корнем установки, а его `.local/` и `machines/` сохраняются при обновлениях. Тест формулы запускает `voyemu --version`.
+На macOS arm64 и Linux x64 `brew install voyemu/tap/voyemu` устанавливает архив своего хоста из последнего стабильного релиза. Формула — `Formula/voyemu.rb` репозитория `voyemu/homebrew-tap`; `src/dev/release/homebrew/voyemu.rb.in` — её шаблон, а `src/dev/release/homebrew.sh VERSION REPOSITORY SHA256SUMS OUTPUT` подставляет версию, адреса архивов и их SHA-256. Формула хранит лаунчер и `profiles/` в своём каталоге (keg) и после каждой установки копирует их в `var/voyemu` префикса Homebrew; `bin/voyemu` запускает копию лаунчера, поэтому `var/voyemu` становится корнем установки, а его `.local/` и `machines/` сохраняются при обновлениях. Тест формулы запускает `voyemu --version`.
 
 ## Ресурсы релизов
 

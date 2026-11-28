@@ -6,7 +6,7 @@ Voyemu — эмулятор автомобилей Voyah на базе Android (
 
 Профиль прошивки описывает оригиналы и их адаптацию; подготовленная машина содержит гостевые образы, ресурсы и записываемые диски.
 
-Voyemu работает на macOS 15+ с Apple Silicon, на Windows x64 и на Linux x64 с glibc 2.34+, системными libcurl и OpenSSL 3. Текущий релиз — предварительный 1.0.0-beta1; статус каждого профиля указан в таблице ниже.
+Voyemu работает на macOS 15+ с Apple Silicon, на Windows x64 и на Linux x64 с glibc 2.34+, системными libcurl и OpenSSL 3. Статус каждого профиля указан в таблице ниже.
 
 [Установка](#установка) · [Быстрый старт](#быстрый-старт) · [Документация](#документация)
 
@@ -25,7 +25,7 @@ Voyemu работает на macOS 15+ с Apple Silicon, на Windows x64 и н�
 
 ## Установка
 
-Архив 1.0.0-beta1 для macOS arm64 (`.tar.xz`) лежит в [GitHub Releases](https://github.com/voyemu/voyemu/releases); через Homebrew его устанавливает команда `brew install voyemu/tap/voyemu`. В релизе 1.0.0 появятся архивы для Linux x64 (`.tar.xz`) и Windows x64 (`.zip`) и формула Homebrew стабильного релиза; см. [релиз](https://github.com/voyemu/voyemu/blob/main/docs/dev/release.ru.md).
+[Voyemu 1.0.0-beta3](https://github.com/voyemu/voyemu/releases/tag/v1.0.0-beta3) — предварительный релиз с архивами для macOS arm64 и Linux x64 (`.tar.xz`), а также Windows x64 (`.zip`). В [руководстве по релизам](https://github.com/voyemu/voyemu/blob/main/docs/dev/release.ru.md) описаны контрольные суммы архивов и установка стабильных релизов через Homebrew.
 
 ## Быстрый старт
 
