@@ -12,12 +12,16 @@
 #include "quickboot.hpp"
 #include <algorithm>
 #include <array>
+#include <csignal>
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <sstream>
 #ifdef __APPLE__
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 using namespace voyemu;
 
@@ -352,13 +356,57 @@ static void owner_fetch_sequence(const std::filesystem::path &project) {
                            std::ios::binary);
         blob << aar;
     }
+    // Terminate the writer while the kernel is extending the candidate cache file.
+    const auto cached_source = root / ".local/toolchains/downloads/sources" / aar_sha;
+    const auto writer = ::fork();
+    check(writer >= 0, "start limited cache writer");
+
+    if (writer == 0) {
+        const rlimit file_limit{64 * 1024, 64 * 1024};
+        const rlimit core_limit{0, 0};
+
+        if (::setrlimit(RLIMIT_CORE, &core_limit) || ::setrlimit(RLIMIT_FSIZE, &file_limit)) {
+            ::_exit(2);
+        }
+
+        try {
+            (void)fetch_native_inputs(root, "owner-sequence", true, "", 0);
+        } catch (...) {
+            ::_exit(3);
+        }
+
+        ::_exit(0);
+    }
+
+    int status = 0;
+    check(::waitpid(writer, &status, 0) == writer && WIFSIGNALED(status) &&
+                  WTERMSIG(status) == SIGXFSZ,
+          "file size limit must interrupt the source cache writer");
+    check(!std::filesystem::exists(cached_source),
+          "an interrupted writer left a partial canonical source");
     check(fetch_native_inputs(root, "owner-sequence", true, "", 0)
                                   .at("external_sources")
                                   .at("files") == 1 &&
-                  std::filesystem::file_size(root / ".local/toolchains/downloads/sources" /
-                                             aar_sha) == aar.size(),
-          "source-cache miss materializes exact typed archive through production downloader cache offline");
+                  std::filesystem::file_size(cached_source) == aar.size() &&
+                  sha256_file(cached_source) == aar_sha,
+          "offline fetch retries interrupted publication from the verified native blob");
     const auto published_typed = contents(destination / "native-inputs.json");
+    {
+        std::ofstream tampered(cached_source, std::ios::binary | std::ios::trunc);
+        tampered << "unverified source";
+    }
+    bool tamper_rejected = false;
+    try {
+        (void)fetch_native_inputs(root, "owner-sequence", true, "", 0);
+    } catch (const std::runtime_error &error) {
+        tamper_rejected = std::string_view(error.what()).starts_with("FETCH_SHA:");
+    }
+
+    check(tamper_rejected && contents(cached_source) == "unverified source" &&
+                  contents(destination / "native-inputs.json") == published_typed,
+          "tampered canonical cache is rejected even with a verified native blob");
+    std::filesystem::remove(cached_source);
+    (void)fetch_native_inputs(root, "owner-sequence", true, "", 0);
 
     for (unsigned fault = 0; fault < 17; ++fault) {
         auto pin = archive_pin;
