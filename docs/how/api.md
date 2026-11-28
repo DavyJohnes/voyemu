@@ -193,9 +193,11 @@ The `multimedia.phone` actions `configure`, `connect`, `disconnect`, `incoming`,
 
 ## USB drive
 
-`multimedia.usb.attach` plugs the [USB drive](usb-drive.md) into the running multimedia and `multimedia.usb.detach` unplugs it; both require session ownership and take only `timeout_ms`. The result contains `attached`, `changed` (`false` when the drive already was in the requested state), `android_generation` and `volume`. After the port changes, the operation waits up to `timeout_ms` for the guest: `volume` is `{uuid: "2026-1122", state}` with the state of the volume in `vold`, `mounted` once Android has mounted it, and `null` when Android lists no volume of the drive. After an attach, a `volume` that is `null` or not yet `mounted` at the end of the wait means that Android has not finished; the drive stays plugged in.
+`multimedia.usb.attach` plugs the [USB drive](usb-drive.md) into the running multimedia. `multimedia.usb.detach` unplugs it. Both operations require session ownership and take only `timeout_ms`. The result reports the port state in `attached` and the Android generation in `android_generation`. `changed: false` means the port was already in the requested state.
 
-`USB_DRIVE` means that the port did not change, for example while the multimedia is off; `USB_DRIVE_UNKNOWN` means that the connection to the emulator was lost after the command was sent, and the state of the port is checked with `session.status`, whose `deliveries.android.usb_drive.attached` reports it.
+The supervisor starts the `timeout_ms` observation budget when it receives the request. Preparing the image on the first attach and changing the port reduce the time left to observe the guest. `volume` carries `{uuid: "2026-1122", state}` or `null` if the guest volume could not be confirmed. A confirmed attach leaves the drive plugged in even if `volume` is `null`. A repeated attach can confirm `mounted` with `changed: false`.
+
+`USB_DRIVE` means the port did not change, for example when multimedia is off. `USB_DRIVE_UNKNOWN` means the connection to the emulator was lost after the command was sent. To check the port, read `deliveries.android.usb_drive.attached` from `session.status`.
 
 ## Observations
 

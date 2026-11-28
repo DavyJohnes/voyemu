@@ -1435,14 +1435,21 @@ int main(int argc, char **argv) try {
                     if (!warm_reboot) {
                         // The USB drive reaches the SDK over QMP. Unplugging removes the device
                         // and the mounted guest volume.
+                        const Json mounted{{"uuid", "2026-1122"}, {"state", "mounted"}};
                         const auto plugged = operation("multimedia.usb.attach");
                         require(plugged.at("attached") == true && plugged.at("changed") == true &&
-                                        plugged.at("volume") ==
-                                                Json{{"uuid", "2026-1122"}, {"state", "mounted"}},
-                                "USB drive attach did not mount the guest volume: " +
-                                        plugged.dump());
-                        require(operation("multimedia.usb.attach").at("changed") == false,
-                                "a second attach changed the port");
+                                        (plugged.at("volume").is_null() ||
+                                         plugged.at("volume") == mounted),
+                                "USB drive attach receipt differs: " + plugged.dump());
+                        // Creating the first drive image can consume the observation budget.
+                        // The idempotent request still verifies the guest mount without another QMP
+                        // add.
+                        const auto observed_volume = operation("multimedia.usb.attach");
+                        require(observed_volume.at("attached") == true &&
+                                        observed_volume.at("changed") == false &&
+                                        observed_volume.at("volume") == mounted,
+                                "repeated USB attach did not confirm the mounted volume: " +
+                                        observed_volume.dump());
                         require(json({"status"}).at("deliveries").at("android").at("usb_drive") ==
                                         Json{{"attached", true}},
                                 "session status lacks the plugged drive");
