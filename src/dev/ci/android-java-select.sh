@@ -5,14 +5,14 @@
 # the checkout root.
 set -euo pipefail
 sums=${1:?SHA256SUMS path required}
-pins=src/app/toolchain.json
-sha=$(jq -er '.androidJava.sha256 | strings' "$pins")
+pin_reader=src/dev/ci/java-asset-pin.cmake
+sha=$(cmake -DASSET=androidJava -DFIELD=sha256 -P "$pin_reader")
 [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid SHA-256 for android-java.zip" >&2; exit 1; }
 lines="$sha  android-java.zip"$'\n'
 set_sha=$(printf '%s' "$lines" | sha256sum)
 tag="android-java-${set_sha:0:8}"
 base="https://github.com/voyemu/voyemu-deps/releases/download/$tag/"
-url=$(jq -er '.androidJava.url | strings' "$pins")
+url=$(cmake -DASSET=androidJava -DFIELD=url -P "$pin_reader")
 [[ "$url" == "${base}android-java.zip" ]] || { echo "URL $url does not name ${base}android-java.zip" >&2; exit 1; }
 if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
     echo "Tag $GITHUB_REF_NAME differs from the pinned guest Java $tag" >&2

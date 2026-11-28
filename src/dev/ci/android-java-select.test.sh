@@ -7,6 +7,8 @@ mkdir -p "$project/.local/build/jobs"
 work=$(mktemp -d "$project/.local/build/jobs/android-java-select.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 cd "$work"
+mkdir -p src/dev/ci
+ln -s "$project/src/dev/ci/java-asset-pin.cmake" src/dev/ci/
 export GITHUB_REPOSITORY=voyemu/voyemu GITHUB_REF_TYPE=branch GITHUB_REF_NAME=main
 export GITHUB_OUTPUT="$work/output"
 a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -18,12 +20,13 @@ base="https://github.com/voyemu/voyemu-deps/releases/download/$tag/"
 # Writes the manifest from the variables that each case changes after reset.
 write() {
     mkdir -p src/app
-    printf '{"androidJava":{%s%s}}\n' "$url" "$sha" > src/app/toolchain.json
+    printf '{"androidJava":{%s%s}%s}%s\n' "$url" "$sha" "$extra" "$suffix" > src/app/toolchain.json
 }
 reset() {
     GITHUB_REF_TYPE=branch GITHUB_REF_NAME=main GITHUB_REPOSITORY=voyemu/voyemu
     url="\"url\":\"${base}android-java.zip\","
     sha="\"sha256\":\"$a\""
+    extra= suffix=
     rm -f sums
     : > "$GITHUB_OUTPUT"
 }
@@ -74,3 +77,31 @@ reject malformed-sha256
 reset
 sha="\"sha256\":\"$a\"\""
 reject malformed-manifest
+reset
+sha='"sha256":true'
+reject non-string-sha256
+reset
+url='"url":[null],'
+reject non-string-url
+reset
+sha="\"sha256\":\"$a\","
+reject trailing-comma
+reset
+extra=',/* not valid JSON */"unrelated":1'
+reject unquoted-comment
+reset
+suffix=' unexpected'
+reject trailing-garbage
+reset
+suffix=' {"androidJava":{"sha256":"a"}}'
+reject second-document
+reset
+extra=$',"unrelated":"raw\tcontrol"'
+reject raw-string-control
+reset
+extra=',"unrelated":["escaped \"quote\" followed by // /* ,} ,]", "last"]'
+accept punctuation-in-string
+reset
+ln -s "$selector" selector-alias
+selector="$work/selector-alias"
+accept script-alias
