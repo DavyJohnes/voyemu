@@ -674,6 +674,12 @@ static void qinggan11_unprojected_fields(const std::filesystem::path &parent,
                values[2 + position("ADCU_TargetType_1")] == 5);
         assert(values[2 + position("speed")] == 80 && values[2 + position("speed10x")] == 800);
         assert(read_private_json(directory / "vehicle-state.json") == state);
+        const auto ack =
+                backend.dispatch(364, {reply.result, 650, 736, adapter.mcu_projected_fields}, {});
+        assert(ack.result == 0 && ack.payload.empty());
+        const auto receipt = read_private_json(directory / "vehicle-ack.json");
+        assert(receipt.at("sequence") == state.at("sequence") &&
+               receipt.at("mcu_projection").at("hardware_adapter") == adapter.name);
         // A state of the qinggan09 catalogue does not reach a qinggan11 guest.
         write_private_json(directory / "vehicle-state.json",
                            apply_patch(initial_state(VehicleCatalog::qinggan09), {{"speed", 80}}));
