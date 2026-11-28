@@ -548,7 +548,7 @@ struct SessionPersistenceFixture {
         std::filesystem::remove_all(root);
     }
 
-    static void uart_ready_run() {
+    static void uart_ready_run(const std::filesystem::path &executable) {
         for (const bool passion : {true, false}) {
             const auto root = std::filesystem::current_path() / ".local/build" /
                               ("passion-session-ready-" + random_token());
@@ -559,12 +559,10 @@ struct SessionPersistenceFixture {
                 file << 'x';
             }
             os::resize_file(ram, passion ? 11713ULL << 20 : 8ULL << 30);
-            const auto worker = root / "graphics-fixture", arguments = root / "graphics-argv";
-            {
-                std::ofstream script(worker);
-                script << "#!/bin/sh\nprintf '%s\\n' \"$@\" > graphics-argv.tmp\nmv graphics-argv.tmp graphics-argv\nexec /bin/sleep 30\n";
-            }
-            std::filesystem::permissions(worker, std::filesystem::perms::owner_all);
+            const auto arguments = root / "graphics-argv.json";
+            const Json graphics{{"executable", executable.string()},
+                                {"angle", "unused"},
+                                {"backend", "voyemu"}};
             constexpr std::uint64_t page = 0x40003000;
             const std::array<std::uint32_t, 2> identity{0x58464751, 3};
             write_at(ram, page - 0x40000000, identity.data(), sizeof(identity));
@@ -606,8 +604,7 @@ struct SessionPersistenceFixture {
                 }
 
                 session.cluster_boot_spec_ = session.cluster_spec_;
-                session.cluster_boot_spec_["graphics"] = {{"executable", worker.string()},
-                                                          {"angle", "unused"}};
+                session.cluster_boot_spec_["graphics"] = graphics;
                 ProcessSpec child;
                 child.executable = "/bin/sleep";
                 child.arguments = {"30"};
@@ -619,8 +616,7 @@ struct SessionPersistenceFixture {
                     session.poll_qnx();
                 });
                 session.cluster_boot_spec_ = session.cluster_spec_;
-                session.cluster_boot_spec_["graphics"] = {{"executable", worker.string()},
-                                                          {"angle", "unused"}};
+                session.cluster_boot_spec_["graphics"] = graphics;
                 const auto until = std::chrono::steady_clock::now() + event_wait;
 
                 while (session.producers_.empty() && std::chrono::steady_clock::now() < until) {
@@ -637,12 +633,7 @@ struct SessionPersistenceFixture {
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
 
-                std::ifstream captured(arguments);
-                std::vector<std::string> argv;
-
-                for (std::string arg; std::getline(captured, arg);) {
-                    argv.push_back(arg);
-                }
+                const auto argv = read_private_json(arguments).get<std::vector<std::string>>();
 
                 std::vector<std::string> expected{
                         "--ram",       ram.string(),
@@ -664,6 +655,18 @@ struct SessionPersistenceFixture {
 
                 if (argv != expected) {
                     throw std::runtime_error("Session graphics argv RAM extent mismatch");
+                }
+
+                const auto registered =
+                        read_private_json(root / "host-processes.json").at("processes").at(0);
+                std::vector<std::string> native_argv{executable.string(), "_graphics"};
+                native_argv.insert(native_argv.end(), expected.begin(), expected.end());
+
+                if (registered.at("pid") != session.graphics_.at(0).pid() ||
+                    registered.at("executable") != executable.string() ||
+                    registered.at("arguments_sha256") != sha256_bytes(Json(native_argv).dump())) {
+                    throw std::runtime_error(
+                            "UART graphics fixture registration image or argv differs");
                 }
 
                 // A typed terminal worker is isolated while its sibling and QEMU survive.
@@ -5003,6 +5006,15 @@ int main(int argc, char **argv) try {
         return std::string_view(argv[2]) == "retired" ? 0 : 70;
     }
 
+    if (argc > 2 && std::string_view(argv[1]) == "_graphics") {
+        // Keep the executable and argv stable while the supervisor records ownership.
+        const auto arguments = std::filesystem::current_path() / "graphics-argv.json";
+        write_private_json(arguments, std::vector<std::string>(argv + 2, argv + argc));
+        std::this_thread::sleep_for(std::chrono::seconds(30));
+
+        return 0;
+    }
+
     if (argc == 2 && std::string_view(argv[1]) == "--screen-stream-worker-fixture") {
         std::this_thread::sleep_for(std::chrono::seconds(30));
 
@@ -5100,7 +5112,7 @@ int main(int argc, char **argv) try {
         SessionPersistenceFixture::qmp_pause_run(std::filesystem::canonical(argv[0]));
     } else {
         if (argc == 2 && std::string_view(argv[1]) == "--qnx-uart-ready-only") {
-            SessionPersistenceFixture::uart_ready_run();
+            SessionPersistenceFixture::uart_ready_run(std::filesystem::canonical(argv[0]));
 
             return 0;
         }
@@ -5120,7 +5132,7 @@ int main(int argc, char **argv) try {
 
         SessionPersistenceFixture::spontaneous_android_exit_closes_frontend();
         SessionPersistenceFixture::unbounded_restart_preflight();
-        SessionPersistenceFixture::uart_ready_run();
+        SessionPersistenceFixture::uart_ready_run(std::filesystem::canonical(argv[0]));
         SessionPersistenceFixture::run(std::filesystem::canonical(argv[0]));
         SessionPersistenceFixture::never_attached_close_run(std::filesystem::canonical(argv[0]));
         SessionPersistenceFixture::acceptance_discard_run();
