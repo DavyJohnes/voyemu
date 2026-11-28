@@ -1467,6 +1467,11 @@ Json Session::handle(const Json &operation) {
                     received + std::chrono::milliseconds(cluster_ui_timeout(operation)));
         }
     } catch (const std::exception &error) {
+        // A lifecycle operation can fail after releasing the state lock.
+        if (!lock.owns_lock()) {
+            lock.lock();
+        }
+
         reply = {{"ok", false},
                  {"session_id", session_id_},
                  {"error", error.what()},
