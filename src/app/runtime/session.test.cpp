@@ -117,12 +117,13 @@ struct SessionPersistenceFixture {
             frames::Writer animation_frames(frame), live_frames(candidate / "frame.bgra");
             frames::Reader visible(frame);
             std::vector<std::byte> pixels(frames::pixel_bytes, std::byte{11});
-            animation_frames.publish(pixels, 4, 10);
+            animation_frames.publish(pixels, 14, 10);
             write_private_json(claim, {{"schema", 1},
                                        {"source", "original-OEM-Screen-BMP"},
                                        {"producer_address", animation}});
             const auto initial_frame = visible.read_latest();
-            assert(initial_frame && initial_frame->bgra.front() == std::byte{11});
+            assert(initial_frame && initial_frame->sequence == 14 &&
+                   initial_frame->bgra.front() == std::byte{11});
 
             ProcessSpec child;
             child.executable = executable;
@@ -163,33 +164,41 @@ struct SessionPersistenceFixture {
             };
             const auto proof = candidate / "screen-stream.json";
             std::fill(pixels.begin(), pixels.end(), std::byte{22});
-            live_frames.publish(pixels, 1, 20);
+            live_frames.publish(pixels, 1, 10);
             still_animation(); // A per-window writer with no stream receipt cannot take over.
             write_private_json(proof, receipt);
-            still_animation(); // Do not reset a reader's sequence during the handoff.
-            live_frames.publish(pixels, 5, 30);
-            auto stale = receipt;
-            stale["generation"] = 1;
-            write_private_json(proof, stale);
-            still_animation();
-            auto unrelated = receipt;
-            unrelated["producer_address"] = live + 4096;
-            write_private_json(proof, unrelated);
-            still_animation();
+            still_animation(); // The live frame must advance the host timestamp.
+            live_frames.publish(pixels, 2, 20);
+
+            for (const auto *key : {"generation", "producer_address", "worker_pid", "nonce",
+                                    "guest_pid", "producer_incarnation"}) {
+                auto unrelated = receipt;
+                unrelated[key] = receipt.at(key).get<std::uint64_t>() + 1;
+                write_private_json(proof, unrelated);
+                still_animation();
+            }
+
             write_private_json(proof, receipt);
             identity[1] = 44;
             still_animation();
             identity[1] = 43;
             session.promote_live_screen(ram);
             const auto stream = read_private_json(claim);
-            assert(stream.at("producer_address") == live && stream.at("screen_stream") == true);
-            const auto new_frame = visible.read_latest(4);
-            assert(new_frame && new_frame->sequence == 5 &&
+
+            if (stream.at("producer_address") != live || !stream.value("screen_stream", false)) {
+                throw std::runtime_error("OEM Screen handoff blocked by the provisional sequence");
+            }
+
+            const auto new_frame = visible.read_latest(14);
+            assert(new_frame && new_frame->sequence == 2 &&
                    new_frame->bgra.front() == std::byte{22});
-            live_frames.publish(pixels, 6, 40);
-            animation_frames.publish(pixels, 100, 50); // Lost owner cannot update canonical path.
-            const auto newest_frame = visible.read_latest(5);
-            assert(newest_frame && newest_frame->sequence == 6);
+            live_frames.publish(pixels, 3, 30);
+            std::fill(pixels.begin(), pixels.end(), std::byte{33});
+            animation_frames.publish(pixels, 100,
+                                     40); // The old writer still maps the retired file.
+            const auto newest_frame = visible.read_latest(2);
+            assert(newest_frame && newest_frame->sequence == 3 &&
+                   newest_frame->bgra.front() == std::byte{22});
             session.graphics_[0].terminate(1000);
             assert(!session.graphics_[0].alive());
         }
@@ -4881,8 +4890,16 @@ int main(int argc, char **argv) try {
         return 0;
     }
 
-    if (argc == 1) {
+    const bool handoff_only = argc == 2 && std::string_view(argv[1]) == "--screen-handoff-only";
+
+    if (argc == 1 || handoff_only) {
         SessionPersistenceFixture::screen_stream_handoff(std::filesystem::canonical(argv[0]));
+    }
+
+    if (handoff_only) {
+        std::cout << "OEM Screen handoff and continuous reader guards passed\n";
+
+        return 0;
     }
 
     if (const auto code = persistence_qmp_fixture(argc, argv)) {

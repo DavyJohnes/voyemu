@@ -133,9 +133,8 @@ void Session::promote_live_screen(
                 frames::Reader previous(frame_path);
                 const auto initial = previous.read_latest();
 
-                // Keep the existing backing until the successor advances both timeline fences.
-                if (!initial || fresh->sequence <= initial->sequence ||
-                    fresh->timestamp_ns <= initial->timestamp_ns) {
+                // Frame sequences belong to each backing. The host clock orders publications.
+                if (!initial || fresh->timestamp_ns <= initial->timestamp_ns) {
                     continue;
                 }
             }
