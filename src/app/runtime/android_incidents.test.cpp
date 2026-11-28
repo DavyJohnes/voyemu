@@ -4,6 +4,8 @@
 #include "android_incidents.hpp"
 
 #include <cassert>
+#include <exception>
+#include <iostream>
 #include <string_view>
 
 using voyemu::runtime::AndroidIncidents;
@@ -166,7 +168,11 @@ void native_boundaries_and_retention() {
 }
 } // namespace
 
-int main() {
+int main() try {
     fresh_only_and_updates();
     native_boundaries_and_retention();
+} catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+
+    return 1;
 }
