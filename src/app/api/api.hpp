@@ -45,7 +45,12 @@ private:
                         std::chrono::steady_clock::time_point deadline);
     Json dispatch_observe(const std::string &op, const Json &request,
                           std::chrono::steady_clock::time_point deadline);
-    Json session_record(const Json &request, bool mutation);
+    enum class SessionRecordScope {
+        active,
+        retained
+    };
+    Json session_record(const Json &request, bool mutation,
+                        SessionRecordScope scope = SessionRecordScope::active);
     Json control(const Json &request, const Json &operation, bool mutation = false,
                  int timeout_ms = 2000);
     Json capture(const Json &request);

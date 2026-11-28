@@ -135,6 +135,8 @@ Preflight admits a registered portable machine before local launch settings exis
 
 The `session.restart` timeout bounds the client's wait and the checks between the shutdown and startup stages, each of which has its own time limit. When the timeout expires or the reply is lost, a started stage is not cancelled and another restart is not authorized. For the original action a client calls `operation.get` with the same profile, session and ownership. The additional `runtime_receipt` and `runtime_outcome` expose the durably saved restart result after an IPC reply is lost. The `pending` and `unknown` outcomes and a partial guest replacement do not mean completion and authorize neither a replay nor an ownership takeover. A client checks that the machine, session, action and both guest boots match. The operation is forbidden inside a `test.run` test; the owner calls it as a separate recorded action.
 
+The original owner can read a restart receipt after a later session starts, while the original session records and receipt are retained.
+
 `session.stop` checks that its session has stopped and released its resources.
 
 ## Power and reboot

@@ -2160,6 +2160,37 @@ int main(int argc, char **argv) try {
         assert(resumed.call(lookup).at("error").at("code") == "TEST_SESSION" &&
                restarts == dispatched);
         write_private_json(directory / "automation-owner.json", saved_owner);
+        lookup["session"]["ownership_id"] = owner;
+
+        const auto active = root / ".local/machines" / name / "active" / (name + ".json");
+        const auto original = read_private_json(active, 4096);
+        const auto next_id = random_token();
+        auto next = original;
+        next["session_id"] = next_id;
+        next["directory"] = (directory.parent_path() / next_id).string();
+        write_private_json(active, next);
+
+        const auto by_request = resumed.call(lookup);
+        assert(by_request.at("ok") == true);
+        assert(by_request.at("result") == recovered.at("result"));
+        lookup["target"] = {{"operation_id", unknown.at("operation_id")}};
+        const auto by_operation = resumed.call(lookup);
+        assert(by_operation.at("ok") == true);
+        assert(by_operation.at("result") == recovered.at("result"));
+
+        auto attached_lookup = lookup;
+        attached_lookup["session"].erase("ownership_id");
+        assert(resumed.call(attached_lookup).at("error").at("code") == "TEST_OWNERSHIP");
+        auto wrong_session = lookup;
+        wrong_session["session"]["id"] = next_id;
+        assert(resumed.call(wrong_session).at("error").at("code") == "TEST_SESSION");
+        auto wrong_profile = lookup;
+        wrong_profile["profile"] = "other-profile";
+        assert(resumed.call(wrong_profile).at("error").at("code") == "TEST_SESSION");
+        assert(api.call(request("session.status")).at("error").at("code") == "TEST_SESSION");
+
+        assert(read_private_json(active, 4096) == next && restarts == dispatched);
+        write_private_json(active, original);
     }
     {
         unsigned reboot_calls = 0;

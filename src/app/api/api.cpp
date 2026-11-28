@@ -1173,10 +1173,11 @@ Api::Api(std::filesystem::path root, std::filesystem::path executable, Transport
     }
 }
 
-Json Api::session_record(const Json &request, bool mutation) {
+Json Api::session_record(const Json &request, bool mutation, SessionRecordScope scope) {
     const auto name = profile(request);
     const auto &session = request.at("session");
     const auto id = text(session, "id");
+    const bool retained = scope == SessionRecordScope::retained;
 
     if (!token(id)) {
         throw VoyemuError("TEST_SESSION", "valid explicit session ID required");
@@ -1196,7 +1197,8 @@ Json Api::session_record(const Json &request, bool mutation) {
                     continue;
                 }
 
-                if (!ordinary_native_launch_file(entry.path() / "active" / (name + ".json"))) {
+                if (!retained &&
+                    !ordinary_native_launch_file(entry.path() / "active" / (name + ".json"))) {
                     continue;
                 }
 
@@ -1247,21 +1249,31 @@ Json Api::session_record(const Json &request, bool mutation) {
         throw VoyemuError("TEST_SESSION", "requested machine differs from session");
     }
 
-    auto record = read_private_json(
-            session_active_directory(root_, name, machine) / (name + ".json"), 4096);
+    Json record;
 
-    if (record.at("session_id") != id) {
-        throw VoyemuError("TEST_SESSION", "stale session epoch");
+    if (retained) {
+        if (directory != native_session_directory(root_, name, machine, id)) {
+            throw VoyemuError("TEST_SESSION", "retained session directory differs");
+        }
+
+        record = {{"session_id", id}, {"directory", directory.string()}};
+    } else {
+        record = read_private_json(
+                session_active_directory(root_, name, machine) / (name + ".json"), 4096);
+
+        if (record.at("session_id") != id) {
+            throw VoyemuError("TEST_SESSION", "stale session epoch");
+        }
+
+        // The CLI publishes a canonical Windows path; source path joins may retain
+        // mixed separators. Compare components without following aliases or parents.
+        if (!record.at("directory").is_string() ||
+            std::filesystem::path(record.at("directory").get<std::string>()) != directory) {
+            throw VoyemuError("TEST_SESSION", "session directory identity differs");
+        }
     }
 
-    // The CLI publishes a canonical Windows path; source path joins may retain
-    // mixed separators. Compare components without following aliases or parents.
-    if (!record.at("directory").is_string() ||
-        std::filesystem::path(record.at("directory").get<std::string>()) != directory) {
-        throw VoyemuError("TEST_SESSION", "session directory identity differs");
-    }
-
-    if (mutation) {
+    if (mutation || retained) {
         if (!session.contains("ownership_id")) {
             throw VoyemuError("TEST_OWNERSHIP", "attached sessions are read only");
         }

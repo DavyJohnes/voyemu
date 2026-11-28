@@ -495,15 +495,20 @@ Json Api::dispatch_observe(const std::string &op, const Json &request, Clock::ti
 
         if (record.value("op", std::string{}) == "session.restart") {
             // Lookup observes the durable runtime action, never dispatches or replays a restart.
-            const auto session = session_record(request, true);
+            const auto &target = request.at("session");
+            const auto session_id = text(target, "id", 32);
 
-            if (record.value("session_id", std::string{}) !=
-                        session.at("session_id").get<std::string>() ||
-                record.value("scope", std::string{}) !=
-                        "session:" + session.at("session_id").get<std::string>() ||
-                record.value("ownership_sha256", std::string{}) !=
-                        sha256_bytes(text(request.at("session"), "ownership_id"))) {
+            if (record.value("profile", std::string{}) != profile(request) ||
+                record.value("session_id", std::string{}) != session_id ||
+                record.value("scope", std::string{}) != "session:" + session_id) {
                 throw VoyemuError("TEST_SESSION", "restart action belongs to another session");
+            }
+
+            const auto session = session_record(request, false, SessionRecordScope::retained);
+
+            if (record.value("ownership_sha256", std::string{}) !=
+                sha256_bytes(text(target, "ownership_id"))) {
+                throw VoyemuError("TEST_SESSION", "restart action authority differs");
             }
 
             const auto file = std::filesystem::path(session.at("directory").get<std::string>()) /
