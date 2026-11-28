@@ -19,7 +19,7 @@ On Linux, build and run the host tests with the following commands.
 ```sh
 cmake -S src/app -B .local/build/linux -G Ninja -DCMAKE_TOOLCHAIN_FILE="$PWD/src/dev/toolchains/zig-linux-x64.cmake" -DBUILD_TESTING=ON
 cmake --build .local/build/linux --parallel 2
-ctest --test-dir .local/build/linux --output-on-failure
+ctest --test-dir .local/build/linux --label-exclude 'oem|deps' --output-on-failure
 ```
 
 ## Checks before commit
@@ -41,7 +41,7 @@ cmake --build .local/build/linux --target lint-fix
 - Keep C++ tests next to their code as `*.test.cpp`; Java tests live under `src/prepare/test`.
 - Tests check behavior: they never read source files or pin hashes of repository files; see [tests check behavior](docs/why/behavior-tests.md).
 - Reproduce a bug with a failing test before fixing it when practical.
-- Register every test with `voyemu_add_test` and its labels and timeout; tests that need OEM inputs or real graphics exit with the skip code 77 when their pinned inputs are absent; see [tests](docs/dev/tests.md).
+- Register every test with `voyemu_add_test` and its labels and timeout. Strict tests fail when their inputs are missing. Some legacy tests skip with code 77. See [tests that need inputs](docs/dev/tests.md#tests-that-need-inputs).
 - Host tests do not replace guest acceptance; a change names the guest scenarios checked and the host they were checked on.
 
 ## Pins
