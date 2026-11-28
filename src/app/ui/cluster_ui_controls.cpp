@@ -500,7 +500,7 @@ void Window::numeric(const char *label, const std::string &name, double divisor,
         } else if (!concept_raw_allowed(view_.platform, name, *raw)) {
             draft.error = "Ограничение профиля";
         } else if (client_.patch({{name, *raw}})) {
-            draft.submitted = *raw;
+            draft.submitted = raw;
             draft.error.clear();
         } else {
             draft.error = "Нет соединения";
