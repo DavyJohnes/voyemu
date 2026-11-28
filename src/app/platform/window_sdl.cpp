@@ -19,6 +19,7 @@
 #include "ui_resources.hpp"
 #include "window_canvas.hpp"
 #include "window_image.hpp"
+#include "window_input_sdl.hpp"
 #include "window_shell.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -347,8 +348,8 @@ private:
     void schedule(double delay, std::function<void()> step);
     std::pair<float, float> window_point(const Json &item) const;
     std::pair<float, float> android_point(unsigned display) const;
-    void push_mouse(SDL_EventType type, std::pair<float, float> point,
-                    SDL_Window *target = nullptr) const;
+    Uint64 push_mouse(SDL_EventType type, std::pair<float, float> point,
+                      SDL_Window *target = nullptr) const;
     void push_key(SDL_EventType type, SDL_Keycode key, SDL_Scancode scancode) const;
     void push_text(const char *text) const;
     void click(std::function<Json()> item, std::function<void()> released = {});
@@ -433,6 +434,7 @@ private:
     std::uint64_t frame_{}, smoke_frame_{};
     Json smoke_proof_ = Json::object();
     std::pair<float, float> smoke_point_{};
+    voyemu::window::SmokeClickRelease smoke_click_;
     std::array<std::shared_ptr<const media::Image>, 2> reaction_baseline_;
     std::array<double, 2> reaction_started_{};
     bool panel_smoke_{}, android_smoke_{}, keyboard_smoke_{}, after_input_{};
@@ -1436,7 +1438,8 @@ std::pair<float, float> App::android_point(unsigned display) const {
             float((row.value().y + 660 * row.value().height / 720) / density)};
 }
 
-void App::push_mouse(SDL_EventType type, std::pair<float, float> point, SDL_Window *target) const {
+Uint64 App::push_mouse(SDL_EventType type, std::pair<float, float> point,
+                       SDL_Window *target) const {
     SDL_Event event{};
 
     event.type = type;
@@ -1455,6 +1458,8 @@ void App::push_mouse(SDL_EventType type, std::pair<float, float> point, SDL_Wind
     }
 
     need(SDL_PushEvent(&event), "WINDOW_INPUT_SMOKE: cannot queue a mouse event");
+
+    return event.common.timestamp;
 }
 
 // The centre of a screen of the screens window, in its window coordinates.
@@ -1504,7 +1509,8 @@ void App::click(std::function<Json()> item, std::function<void()> released) {
     });
     schedule(.12, [this, released = std::move(released)] {
         push_mouse(SDL_EVENT_MOUSE_MOTION, smoke_point_);
-        push_mouse(SDL_EVENT_MOUSE_BUTTON_UP, smoke_point_);
+        const auto timestamp = push_mouse(SDL_EVENT_MOUSE_BUTTON_UP, smoke_point_);
+        smoke_click_.queued(timestamp, SDL_GetWindowID(window_));
 
         if (released) {
             released();
@@ -1795,6 +1801,7 @@ int App::run() {
     bool final_frame = false;
 
     while (!final_frame) {
+        voyemu::window::MouseReleaseOrder mouse_order(SDL_GetWindowID(window_));
         SDL_Event event;
 
         while (SDL_PollEvent(&event)) {
@@ -1802,7 +1809,9 @@ int App::run() {
                 continue;
             }
 
-            ImGui_ImplSDL3_ProcessEvent(&event);
+            if (mouse_order.process(event)) {
+                smoke_click_.receive(event);
+            }
 
             switch (event.type) {
             case SDL_EVENT_QUIT:
@@ -2001,13 +2010,20 @@ int App::run() {
             io.DisplayFramebufferScale = ImVec2(scale, scale);
         }
 
+        const bool clear_hover = mouse_order.restore_position(width, height);
+
         // Backend events use window coordinates; map them into the shared logical canvas.
         voyemu::media::normalize_mouse_events(*ImGui::GetCurrentContext(), mapped_mouse_event_,
                                               density_x / io.DisplayFramebufferScale.x,
                                               density_y / io.DisplayFramebufferScale.y);
         ime_scale_x = float(io.DisplayFramebufferScale.x / density_x);
         ime_scale_y = float(io.DisplayFramebufferScale.y / density_y);
-        ImGui::NewFrame();
+        smoke_click_.new_frame();
+
+        if (clear_hover) {
+            voyemu::window::MouseReleaseOrder::clear_hover();
+        }
+
         const auto displayed_qnx =
                 media_options_ && !ui_->frame_presentable(qnx_timestamp) ? 0 : sequence;
 

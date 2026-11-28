@@ -1,9 +1,12 @@
 #include "window_sdl.hpp"
+#include "imgui_impl_sdl3.h"
+#include "media_imgui_input.hpp"
 #include "media_readiness.hpp"
 #include "process.hpp"
 #include "program_modes.hpp"
 #include "startup_animation_fixture.hpp"
 #include "window_image.hpp"
+#include "window_input_sdl.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
@@ -417,10 +420,188 @@ void screens_focus_smoke(std::vector<std::string> arguments, const std::filesyst
                     std::array{down, up, down, up}.begin()),
          "rear focus loss must release once and suppress motion from the previous gesture");
 }
+
+// Draw an actual release-activated item through the SDL3 backend for each event order.
+void mouse_release_order_smoke() {
+    constexpr ImVec2 button_position{20.f, 20.f};
+    constexpr ImVec2 button_size{80.f, 40.f};
+    constexpr float in_x = 40, in_y = 30, out_x = 150;
+
+    enum class Boundary {
+        release_then_leave,
+        leave_then_release,
+        blur_then_release,
+        release_then_blur,
+        outside_release,
+        foreign_release,
+        smoke_release_then_late_position,
+        normal_release_then_late_position
+    };
+    need(SDL_Init(SDL_INIT_VIDEO), "cannot initialize SDL input-order fixture");
+    auto *window = SDL_CreateWindow("SDL input order", 200, 150, 0);
+    auto *foreign = SDL_CreateWindow("SDL input order foreign", 100, 100, SDL_WINDOW_HIDDEN);
+    need(window && foreign, "cannot create fixture windows");
+    auto *renderer = SDL_CreateRenderer(window, nullptr);
+    need(renderer, "cannot create fixture renderer");
+    const auto main_id = SDL_GetWindowID(window), foreign_id = SDL_GetWindowID(foreign);
+    const auto send = [](SDL_EventType type, SDL_WindowID id, float x = in_x) {
+        SDL_Event event{};
+        event.type = type;
+
+        if (type == SDL_EVENT_MOUSE_MOTION) {
+            event.motion.windowID = id;
+            event.motion.x = x;
+            event.motion.y = in_y;
+        } else if (type == SDL_EVENT_MOUSE_BUTTON_DOWN || type == SDL_EVENT_MOUSE_BUTTON_UP) {
+            event.button.windowID = id;
+            event.button.button = SDL_BUTTON_LEFT;
+            event.button.down = type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+            event.button.x = x;
+            event.button.y = in_y;
+        } else {
+            event.window.windowID = id;
+        }
+
+        need(SDL_PushEvent(&event), "cannot queue SDL input-order event");
+
+        return event.common.timestamp;
+    };
+
+    for (const auto scenario :
+         {Boundary::release_then_leave, Boundary::leave_then_release, Boundary::blur_then_release,
+          Boundary::release_then_blur, Boundary::outside_release, Boundary::foreign_release,
+          Boundary::smoke_release_then_late_position,
+          Boundary::normal_release_then_late_position}) {
+        ImGui::CreateContext();
+        auto &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.ConfigInputTrickleEventQueue = false;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        need(ImGui_ImplSDL3_InitForSDLRenderer(window, renderer), "cannot initialize SDL3 backend");
+
+        ImU32 mapped_through{};
+        unsigned clicks = 0;
+        bool hovered = false;
+        window::SmokeClickRelease smoke_click;
+        const auto frame = [&](bool late_position = false) {
+            window::MouseReleaseOrder mouse_order(main_id);
+            SDL_Event event;
+
+            while (SDL_PollEvent(&event)) {
+                if (mouse_order.process(event)) {
+                    smoke_click.receive(event);
+                }
+            }
+
+            ImGui_ImplSDL3_NewFrame();
+
+            if (late_position) {
+                // Model the platform backend polling the physical cursor after the synthetic UP.
+                io.AddMousePosEvent(out_x, in_y);
+            }
+
+            const bool clear_hover = mouse_order.restore_position(200, 150);
+            media::normalize_mouse_events(*ImGui::GetCurrentContext(), mapped_through, 1, 1);
+            smoke_click.new_frame();
+
+            if (clear_hover) {
+                window::MouseReleaseOrder::clear_hover();
+            }
+
+            ImGui::SetNextWindowPos({0, 0});
+            ImGui::SetNextWindowSize({200, 150});
+            ImGui::Begin("fixed input target", nullptr, ImGuiWindowFlags_NoDecoration);
+            ImGui::SetCursorScreenPos(button_position);
+            clicks += ImGui::InvisibleButton("target", button_size);
+            hovered = ImGui::IsItemHovered();
+            ImGui::End();
+            ImGui::Render();
+        };
+        frame();
+        send(SDL_EVENT_WINDOW_FOCUS_GAINED, main_id);
+        send(SDL_EVENT_WINDOW_MOUSE_ENTER, main_id);
+        send(SDL_EVENT_MOUSE_MOTION, main_id);
+        send(SDL_EVENT_MOUSE_BUTTON_DOWN, main_id);
+        frame();
+        need(ImGui::GetActiveID() && io.MouseDown[0], "SDL press did not activate the real item");
+
+        if (scenario == Boundary::leave_then_release) {
+            send(SDL_EVENT_WINDOW_MOUSE_LEAVE, main_id);
+        } else if (scenario == Boundary::blur_then_release) {
+            send(SDL_EVENT_WINDOW_FOCUS_LOST, main_id);
+        }
+
+        const bool smoke_release = scenario == Boundary::smoke_release_then_late_position;
+        const bool late_position = smoke_release ||
+                                   scenario == Boundary::normal_release_then_late_position;
+
+        if (late_position) {
+            send(SDL_EVENT_MOUSE_MOTION, main_id);
+        }
+
+        const auto timestamp = send(SDL_EVENT_MOUSE_BUTTON_UP,
+                                    scenario == Boundary::foreign_release ? foreign_id : main_id,
+                                    scenario == Boundary::outside_release ? out_x : in_x);
+
+        if (smoke_release) {
+            smoke_click.queued(timestamp, main_id);
+        }
+
+        if (scenario == Boundary::release_then_leave) {
+            send(SDL_EVENT_MOUSE_MOTION, main_id, out_x);
+        }
+
+        if (scenario != Boundary::leave_then_release && !late_position) {
+            send(SDL_EVENT_WINDOW_MOUSE_LEAVE, main_id);
+        }
+
+        if (scenario == Boundary::release_then_blur) {
+            send(SDL_EVENT_WINDOW_FOCUS_LOST, main_id);
+        }
+
+        frame(late_position);
+        need(!io.ConfigInputTrickleEventQueue, "smoke frame changed the persistent ImGui setting");
+        const float release_x = io.MousePos.x;
+        const bool expected_click = scenario == Boundary::release_then_leave;
+        const bool release_clicked_once = clicks == 1;
+        const bool no_click = clicks == 0;
+        frame();
+        const bool did_not_repeat = clicks == 1;
+        const bool left = !hovered;
+        const float next_x = io.MousePos.x;
+        ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext();
+
+        if (smoke_release) {
+            need(release_clicked_once && did_not_repeat && release_x == in_x && next_x == out_x,
+                 "synthetic UP must click once before the late cursor position takes effect");
+        } else if (late_position) {
+            need(no_click && clicks == 0 && release_x == out_x && next_x == out_x,
+                 "ordinary UP must keep the existing mouse position handling");
+        } else if (expected_click) {
+            need(release_clicked_once && did_not_repeat && left,
+                 "UP inside then LEAVE must click once before clearing hover");
+        } else {
+            need(no_click && clicks == 0,
+                 "early leave, blur, outside or foreign release must not click");
+        }
+    }
+
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(foreign);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
 } // namespace
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "input-order") {
+            mouse_release_order_smoke();
+
+            return 0;
+        }
+
         need(argc == 6 || argc == 7,
              "usage: window_sdl_test VIEWER ASSETS FONTS SPLASH PRIVATE_OUTPUT "
              "[input|keyboard|startup|screens|screens-focus]");
