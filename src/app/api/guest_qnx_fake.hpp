@@ -9,7 +9,7 @@
 namespace voyemu::api {
 // In-memory QNX cluster: power state, generation, Gauge scene and exported frame, without QEMU or
 // OEM images.
-class FakeGuestQnx final : public GuestQnx {
+class FakeGuestQnx : public GuestQnx {
 public:
     bool supported = true, running = true;
     std::uint64_t generation = 1, heartbeat = 0;

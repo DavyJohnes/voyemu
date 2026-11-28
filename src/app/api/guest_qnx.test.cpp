@@ -249,6 +249,77 @@ void observations(const std::filesystem::path &base) {
     std::filesystem::remove_all(owned.root);
 }
 
+void screenshot_replaced_backing(const std::filesystem::path &base) {
+    class ReplacingFrameSource final : public api::FakeGuestQnx {
+    public:
+        std::unique_ptr<frames::Writer> successor;
+        const std::vector<std::byte> pixels = std::vector<std::byte>(frames::pixel_bytes);
+
+        std::optional<frames::Frame> frame(const std::filesystem::path &directory,
+                                           std::uint64_t after_sequence, int) override {
+            const auto path = directory / "frame.bgra";
+            frames::Reader reader(path);
+
+            if (!successor) {
+                // Let the reader map the current producer before replacing it, as in a poll.
+                const auto before = reader.read_latest();
+                assert(before && before->sequence == 14 && after_sequence == 14);
+                std::filesystem::rename(path, directory / "retired.bgra");
+                successor = std::make_unique<frames::Writer>(path);
+                successor->publish(pixels, 1, 1500);
+            }
+
+            return reader.read_latest(after_sequence);
+        }
+    };
+    const Owned owned(base);
+    const auto directory = owned.root / ".local/machines" / owned.profile / "sessions" / owned.id;
+    const auto source = std::make_shared<ReplacingFrameSource>();
+    {
+        frames::Writer original(directory / "frame.bgra");
+        original.publish(source->pixels, 14, 1400);
+    }
+    api::Transports transports;
+    transports.qnx = source;
+    transports.control = [&](const auto &, const Json &operation, int) -> Json {
+        assert(operation.at("op") == "status");
+
+        return {{"ok", true},       {"session_id", owned.id},
+                {"stopped", false}, {"android_pid", 4242},
+                {"qnx_pid", 99},    {"deliveries", {{"qnx", {{"generation", 1}}}}}};
+    };
+    api::Api instance(owned.root, "unused", transports);
+    const auto screenshot = [&](std::uint64_t cursor, const auto &artifacts) {
+        auto request = owned.request("session.screenshot");
+        request["screens"] = {"cluster"};
+        request["after_sequence"] = cursor;
+        request["artifact_dir"] = artifacts.string();
+
+        return instance.call(request);
+    };
+    const auto artifacts = owned.root / ".local/build/tmp";
+    const auto reset = screenshot(14, artifacts / "cursor-reset");
+
+    if (reset.at("ok") != false) {
+        throw std::runtime_error(
+                "QNX screenshot accepted successor sequence " +
+                reset.at("result").at("frames").at(0).at("sequence").get<std::string>() +
+                " after cursor 14");
+    }
+
+    assert(reset.at("error").at("code") == "TEST_FRAME_EPOCH");
+    assert(!std::filesystem::exists(artifacts / "cursor-reset"));
+    const auto latest = screenshot(0, artifacts / "latest").at("result");
+    assert(latest.at("accepted") == true && latest.at("frames").at(0).at("sequence") == "1");
+    assert(latest.at("frames").at(0).at("freshness").at("newer_guest_frame_proven") == false);
+    source->successor->publish(source->pixels, 15, 1600);
+    const auto newer = screenshot(14, artifacts / "newer").at("result");
+    assert(newer.at("accepted") == true && newer.at("frames").at(0).at("sequence") == "15");
+    assert(newer.at("frames").at(0).at("freshness").at("newer_guest_frame_proven") == true);
+    source->successor.reset();
+    std::filesystem::remove_all(owned.root);
+}
+
 // The supervisor reports a stop that failed after lifecycle side effects as SESSION_STOP_UNKNOWN.
 // Windows probes the named pipe before dispatch, so this fixture endpoint takes recovery there.
 void stop_outcome(const std::filesystem::path &base) {
@@ -283,6 +354,7 @@ int main(int argc, char **argv) try {
     flush_outcome(base);
     unknown_suffix(base);
     observations(base);
+    screenshot_replaced_backing(base);
 
     if (!os::host_windows) {
         stop_outcome(base);

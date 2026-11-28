@@ -921,6 +921,11 @@ Json Api::capture(const Json &request) {
             throw VoyemuError("TEST_FRAME_TIMEOUT", "frame capture deadline elapsed");
         }
 
+        if (after_sequence && frame->sequence <= after_sequence) {
+            throw VoyemuError("TEST_FRAME_EPOCH",
+                              "QNX frame sequence is at or below after_sequence");
+        }
+
         const auto end = monotonic_us();
 
         if (frame->width != 1920 || frame->height != 720 ||
