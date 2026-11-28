@@ -501,7 +501,38 @@ struct Candidate {
                           {"tcp_owner_verified", true}});
     }
 
-    void root_adbd() {
+    // Walk the serving shell's ancestors, never a global pidof result. Android's shell
+    // inherits READPROC from adbd; unreadable or malformed proc data fails closed.
+    static constexpr std::string_view adbd_lifetime_function = R"sh(set -e
+adbd_lifetime() {
+    p=$$
+    n=0
+    while [ "$n" -lt 16 ] && [ "$p" -gt 1 ]; do
+        s=$(cat "/proc/$p/stat")
+        t=${s##*) }
+        set -- $t
+        parent=$2
+        shift 19
+        case "$s" in
+            "$p (adbd) "*) printf '%s\n%s\n' "$p" "$1"; return 0;;
+        esac
+        p=$parent
+        n=$((n + 1))
+    done
+    echo 'serving adbd ancestry unavailable' >&2
+    return 1
+}
+)sh";
+
+    struct AdbdSnapshot {
+        std::string boot, pid, start, uid;
+
+        bool same_lifetime(const AdbdSnapshot &other) const {
+            return pid == other.pid && start == other.start;
+        }
+    };
+
+    AdbdSnapshot root_adbd_snapshot() {
         const auto end = Clock::now() + std::chrono::milliseconds(remaining(60000));
         const auto budget = [&] {
             const auto left =
@@ -549,35 +580,8 @@ struct Candidate {
 
             return output;
         };
-        struct Snapshot {
-            std::string boot, pid, start, uid;
-
-            bool same_lifetime(const Snapshot &other) const {
-                return pid == other.pid && start == other.start;
-            }
-        };
-        // Walk the serving shell's ancestors, never a global pidof result. Android's shell
-        // inherits READPROC from adbd; unreadable or malformed proc data fails closed.
-        const std::string probe = R"sh(set -e
-adbd_lifetime() {
-    p=$$
-    n=0
-    while [ "$n" -lt 16 ] && [ "$p" -gt 1 ]; do
-        s=$(cat "/proc/$p/stat")
-        t=${s##*) }
-        set -- $t
-        parent=$2
-        shift 19
-        case "$s" in
-            "$p (adbd) "*) printf '%s\n%s\n' "$p" "$1"; return 0;;
-        esac
-        p=$parent
-        n=$((n + 1))
-    done
-    echo 'serving adbd ancestry unavailable' >&2
-    return 1
-}
-printf 'VOYEMU_ADBD_LIFETIME\n'
+        const auto probe = std::string(adbd_lifetime_function) +
+                           R"sh(printf 'VOYEMU_ADBD_LIFETIME\n'
 getprop qemu.voyemu.token
 cat /proc/sys/kernel/random/boot_id
 adbd_lifetime
@@ -586,7 +590,7 @@ adbd_lifetime
 cat /proc/sys/kernel/random/boot_id
 getprop qemu.voyemu.token
 )sh";
-        const auto snapshot = [&](bool transitioning) -> std::optional<Snapshot> {
+        const auto snapshot = [&](bool transitioning) -> std::optional<AdbdSnapshot> {
             const auto name = command({"emu", "avd", "name"}, transitioning);
 
             if (!name) {
@@ -624,7 +628,7 @@ getprop qemu.voyemu.token
                             {"start", fields[4]},
                             {"uid", fields[5]}});
 
-            return Snapshot{fields[2], fields[3], fields[4], fields[5]};
+            return AdbdSnapshot{fields[2], fields[3], fields[4], fields[5]};
         };
         const auto before = snapshot(false).value();
 
@@ -633,7 +637,7 @@ getprop qemu.voyemu.token
             need(before.boot == after.boot && before.same_lifetime(after) && after.uid == "0",
                  "rooted adbd changed during confirmation");
 
-            return;
+            return after;
         }
 
         const auto response = command({"root"}, true);
@@ -656,7 +660,7 @@ getprop qemu.voyemu.token
                              "kernel boot identity changed during adb root confirmation");
 
                         if (confirmed->uid == "0" && confirmed->same_lifetime(*current)) {
-                            return;
+                            return *confirmed;
                         }
                     }
                 }
@@ -667,6 +671,10 @@ getprop qemu.voyemu.token
         }
 
         throw VoyemuError("MACHINE_PREPARATION", "timeout rooted adbd lifetime transition");
+    }
+
+    void root_adbd() {
+        (void)root_adbd_snapshot();
     }
 
     void reboot() {

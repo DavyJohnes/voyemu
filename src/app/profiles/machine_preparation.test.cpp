@@ -1269,6 +1269,111 @@ static int failure_sdk_child(unsigned port, int seconds = 15) {
     return 0;
 }
 
+static int wallpaper_adb_child(const Json &settings, int argc, char **argv) {
+    const auto mode = settings.at("mode").get<std::string>();
+    const std::string_view action = argv[3];
+    const std::string_view script = argc > 4 ? argv[4] : "";
+    const auto nonce = settings.at("nonce").get<std::string>();
+    constexpr auto boot = "12345678-1234-1234-1234-123456789abc";
+
+    if (action == "emu" && script == "avd" && argc == 6 && std::string_view(argv[5]) == "name") {
+        std::cout << settings.at("avd").get<std::string>() << "\nOK\n";
+
+        return 0;
+    }
+
+    if (action == "push" && argc == 6) {
+        return 0;
+    }
+
+    if (action != "shell") {
+        return 3;
+    }
+
+    if (script == "getprop" && argc == 6 && std::string_view(argv[5]) == "qemu.voyemu.token") {
+        std::cout << nonce << '\n';
+
+        return 0;
+    }
+
+    if (script.find("VOYEMU_ADBD_LIFETIME") != std::string_view::npos) {
+        std::cout << "VOYEMU_ADBD_LIFETIME\n"
+                  << nonce << '\n'
+                  << boot << "\n22\n101\n0\n22\n101\n"
+                  << boot << '\n'
+                  << nonce << '\n';
+
+        return 0;
+    }
+
+    if (script.starts_with("'mkdir' ") || script.starts_with("'cp' ") ||
+        script.starts_with("'chown' ")) {
+        return 0;
+    }
+
+    if (script.starts_with("'restorecon' ")) {
+        std::ofstream("wallpaper-labels", std::ios::app)
+                << (script.ends_with("wallpaper_info.xml'") ? 'i' : 'w');
+
+        return 0;
+    }
+
+    if (script.find("'chmod' '0600' '/data/system/users/0/wallpaper") == std::string_view::npos) {
+        return 3;
+    }
+
+    const char target =
+            script.find("/data/system/users/0/wallpaper_info.xml") != std::string_view::npos ? 'i'
+                                                                                             : 'w';
+    std::string attempts;
+    std::ifstream("wallpaper-attempts") >> attempts;
+    std::ofstream("wallpaper-attempts", std::ios::app) << target;
+
+    if (mode == "wallpaper-still-offline" ||
+        (mode != "wallpaper-permission" && attempts.find(target) == std::string::npos)) {
+        std::cout << "adb: device offline\n";
+
+        return 1;
+    }
+
+    // Run the actual fenced guest command against synthetic procfs, UID and chmod.
+    ProcessSpec mock;
+    mock.executable = "/bin/sh";
+    mock.directory = std::filesystem::current_path();
+    mock.arguments = {"-c", R"sh(
+fixture_stat() {
+    printf '%s (%s) S %s' "$1" "$2" "$3"
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17; do printf ' 0'; done
+    printf ' 101\n'
+}
+cat() {
+    case "$1" in
+        /proc/sys/kernel/random/boot_id) printf '%s\n' "$FIXTURE_BOOT";;
+        "/proc/$FIXTURE_ADBD/stat") fixture_stat "$FIXTURE_ADBD" adbd 1;;
+        "/proc/$$/stat") fixture_stat "$$" sh "$FIXTURE_ADBD";;
+        *) return 3;;
+    esac
+}
+id() { printf '%s\n' "$FIXTURE_UID"; }
+chmod() {
+    [ "$1" = "0600" ] || return 3
+    if [ "$FIXTURE_DENY" = "1" ]; then echo 'chmod: Permission denied' >&2; return 1; fi
+    printf '%s' "$FIXTURE_FILE" >> wallpaper-writes
+}
+)sh" + std::string(script)};
+    mock.environment = {{"FIXTURE_BOOT", mode == "wallpaper-new-boot"
+                                                 ? "12345678-1234-1234-1234-123456789abd"
+                                                 : boot},
+                        {"FIXTURE_ADBD", mode == "wallpaper-new-adbd" ? "23" : "22"},
+                        {"FIXTURE_UID", mode == "wallpaper-nonroot" ? "2000" : "0"},
+                        {"FIXTURE_DENY", mode == "wallpaper-permission" ? "1" : "0"},
+                        {"FIXTURE_FILE", std::string(1, target)}};
+    const auto result = execute(mock, 1000, 4096);
+    std::cout << result.output;
+
+    return result.timed_out ? 3 : result.exit_code;
+}
+
 static int failure_adb_child(int argc, char **argv) {
     std::string server;
 
@@ -1305,6 +1410,10 @@ static int failure_adb_child(int argc, char **argv) {
             std::string(scan) != "1" || !input || std::string(input) != "0") {
             return 3;
         }
+    }
+
+    if (mode.starts_with("wallpaper-")) {
+        return wallpaper_adb_child(settings, argc, argv);
     }
 
     if (mode.starts_with("root-")) {
@@ -1885,6 +1994,80 @@ static void candidate_home_readiness_fixture(const std::filesystem::path &self,
     candidate.process.terminate(1000);
     candidate.adb_server.terminate(1000);
     std::cout << "Cold HOME declaration, exact resolution and bounded failure passed\n";
+}
+
+static void wallpaper_chmod_fixture(const std::filesystem::path &self,
+                                    const std::filesystem::path &parent) {
+    using namespace machine_preparation_detail;
+    const Json profile{{"displays", Json::array({{{"role", "primary"},
+                                                  {"guest", "android"},
+                                                  {"width", 1920},
+                                                  {"height", 720},
+                                                  {"density", 160}}})}};
+
+    struct Case {
+        std::string_view mode, attempts, error;
+    };
+    const Case cases[] = {
+            {"wallpaper-transient", "wwii", ""},
+            {"wallpaper-permission", "w", "Permission denied"},
+            {"wallpaper-new-boot", "ww", "wallpaper guest identity"},
+            {"wallpaper-new-adbd", "ww", "wallpaper guest identity"},
+            {"wallpaper-nonroot", "ww", "wallpaper guest identity"},
+            {"wallpaper-owner-lost", "w", "owned emulator"},
+            {"wallpaper-expired", "w", "candidate deadline"},
+            {"wallpaper-still-offline", "ww", "adb: device offline"},
+    };
+
+    for (const auto &[mode, expected_attempts, expected_error] : cases) {
+        const auto stage = parent / (std::string(mode) + "-" + random_token());
+        const auto owner = start_candidate_fixture(self, stage);
+        auto &candidate = *owner;
+        const auto attempts = stage / "wallpaper-attempts";
+        write_private_json(stage / "fake-adb.json",
+                           {{"mode", mode},
+                            {"avd", candidate.avd},
+                            {"nonce", candidate.token},
+                            {"private_server", std::to_string(candidate.adb_binding.server)}});
+        candidate.cancelled = [&] {
+            if (std::filesystem::exists(attempts)) {
+                if (mode == "wallpaper-owner-lost") {
+                    candidate.process.terminate(1000);
+                } else if (mode == "wallpaper-expired") {
+                    candidate.deadline = Clock::now();
+                }
+            }
+
+            return false;
+        };
+        std::vector<Installed> installed;
+        std::string error;
+
+        try {
+            configure(candidate, profile, installed);
+        } catch (const VoyemuError &failure) {
+            error = failure.what();
+        }
+
+        if (expected_error.empty()) {
+            if (!error.empty()) {
+                throw std::runtime_error(error);
+            }
+
+            check(text(stage / "wallpaper-writes") == "wi" &&
+                  text(stage / "wallpaper-labels") == "wi");
+            check(text(stage / "wallpaper_info.xml")
+                          .find("cropRight=\"1920\" cropBottom=\"720\"") != std::string::npos);
+        } else {
+            check(error.find(expected_error) != std::string::npos &&
+                  !std::filesystem::exists(stage / "wallpaper-writes") &&
+                  !std::filesystem::exists(stage / "wallpaper-labels"));
+        }
+
+        check(text(attempts) == expected_attempts);
+    }
+
+    std::cout << "Wallpaper chmod repeated only on unchanged owned rooted ADB after offline\n";
 }
 
 static void broadcast_fixture(const std::filesystem::path &self,
@@ -3312,6 +3495,13 @@ int main(int argc, char **argv) {
         if (argc == 3 && std::string_view(argv[1]) == "--candidate-home-readiness") {
             candidate_home_readiness_fixture(std::filesystem::canonical(argv[0]),
                                              std::filesystem::canonical(argv[2]));
+
+            return 0;
+        }
+
+        if (argc == 3 && std::string_view(argv[1]) == "--wallpaper-chmod-fixture") {
+            wallpaper_chmod_fixture(std::filesystem::canonical(argv[0]),
+                                    std::filesystem::canonical(argv[2]));
 
             return 0;
         }

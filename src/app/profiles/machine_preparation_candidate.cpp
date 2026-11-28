@@ -1318,11 +1318,58 @@ void configure_boot_properties(Candidate &c, const Json &profile,
     }
 }
 
+namespace {
+void chmod_wallpaper(Candidate &c, const char *file, const Candidate::AdbdSnapshot &adbd) {
+    // The guest checks the serving process on the same shell channel as chmod.
+    const auto script = std::string(Candidate::adbd_lifetime_function) +
+                        "wallpaper_identity() {\n"
+                        "    if [ \"$(cat /proc/sys/kernel/random/boot_id)\" != " +
+                        android_shell_quote(adbd.boot) +
+                        " ] || [ \"$(id -u)\" != 0 ] || [ \"$(adbd_lifetime)\" != "
+                        "\"$(printf '%s\\n%s' " +
+                        android_shell_quote(adbd.pid) + " " + android_shell_quote(adbd.start) +
+                        ")\" ]; then\n"
+                        "        echo 'wallpaper guest identity differs' >&2\n"
+                        "        exit 79\n"
+                        "    fi\n"
+                        "}\n"
+                        "wallpaper_identity\n" +
+                        shell_line({"chmod", "0600", file}) + "\nwallpaper_identity\n";
+    const auto owner = [&] {
+        need(c.process.alive() && c.process.owns_tcp_listener(c.port) &&
+                     c.process.owns_tcp_listener(c.port + 1) && c.adb_server.alive() &&
+                     c.adb_server.owns_tcp_listener(c.adb_binding.server),
+             "owned emulator or private ADB changed during wallpaper chmod");
+    };
+    const auto run = [&] {
+        c.identity();
+        owner();
+        auto args = android_owned_adb_prefix(c.adb_binding, true);
+        args.insert(args.end(), {"-s", c.adb_binding.serial(), "shell", script});
+        auto result = c.host(c.adb, std::move(args), 10000, nullptr, {}, false);
+        owner();
+
+        return result;
+    };
+    auto result = run();
+    const auto output = trim(result.output);
+
+    if (!result.timed_out && result.exit_code == 1 &&
+        (output == "adb: device offline" || output == "error: device offline")) {
+        result = run();
+    }
+
+    need(!result.timed_out, std::string("wallpaper chmod timed out for ") + file);
+    need(result.exit_code == 0, std::string("wallpaper chmod failed for ") + file + ": " +
+                                        trim(result.output).substr(0, 4096));
+}
+} // namespace
+
 void configure(Candidate &c, const Json &profile, std::vector<Installed> &installed) {
     const auto config = profile.value("configure", Json::object());
 
     configure_boot_properties(c, profile, installed);
-    c.root_adbd();
+    const auto wallpaper_adbd = c.root_adbd_snapshot();
     const auto primary = profile_screens(profile.at("displays")).at(0);
     const auto width = primary.width, height = primary.height;
     const auto wallpaper = c.stage / "wallpaper.png", info = c.stage / "wallpaper_info.xml";
@@ -1342,7 +1389,7 @@ void configure(Candidate &c, const Json &profile, std::vector<Installed> &instal
     for (const auto &file :
          {"/data/system/users/0/wallpaper", "/data/system/users/0/wallpaper_info.xml"}) {
         c.shell({"chown", "system:system", file});
-        c.shell({"chmod", "0600", file});
+        chmod_wallpaper(c, file, wallpaper_adbd);
         c.shell({"restorecon", file});
     }
 
