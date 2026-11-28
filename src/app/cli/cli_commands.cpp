@@ -57,13 +57,16 @@ namespace {
 // keeps the larger reserve of machine preparation.
 constexpr std::uint64_t preparation_margin = 2ULL << 30, build_margin = 20ULL << 30;
 
+Json build_profile_declaration(const Arguments &args) {
+    const auto file = args.root / "profiles" / args.profile / "profile.json";
+
+    return std::filesystem::exists(file) ? authoring_profile(args.root, args.profile)
+                                         : embedded_profile(args.profile).at("definition");
+}
+
 // The build target of deps and build follows the host ABI; another target selected with --target
 // runs its guest in software translation, which the command reports before any work.
-ProfileTargetSelection build_target_for(const Arguments &args) {
-    const auto file = args.root / "profiles" / args.profile / "profile.json";
-    const auto declaration = std::filesystem::exists(file)
-                                     ? authoring_profile(args.root, args.profile)
-                                     : embedded_profile(args.profile).at("definition");
+ProfileTargetSelection build_target_for(const Arguments &args, const Json &declaration) {
     auto selection = select_profile_target(declaration, args.build_target, os::host_android_abi);
 
     if (selection.translated) {
@@ -92,12 +95,9 @@ int fetch_command(const Arguments &args, const Emit &emit) {
 
 int deps_command(const Arguments &args, const Emit &emit) {
     // An unknown profile fails as in fetch, before any download.
-    if (!args.profile.empty() &&
-        !std::filesystem::exists(args.root / "profiles" / args.profile / "profile.json")) {
-        (void)voyemu::embedded_profile(args.profile);
-    }
-
-    const auto target = args.profile.empty() ? std::string{} : build_target_for(args).name;
+    const auto declaration = args.profile.empty() ? Json{} : build_profile_declaration(args);
+    const auto target = args.profile.empty() ? std::string{}
+                                             : build_target_for(args, declaration).name;
 
     // Each step ends with one line: already installed when the step reported nothing, installed
     // after its downloads and extractions.
@@ -162,7 +162,7 @@ int deps_command(const Arguments &args, const Emit &emit) {
 
     const auto jdk = voyemu::profile_preparation_jdk(
             args.root, args.jdk, voyemu::embedded_toolchain_manifest().at("javaHelper"),
-            !target.empty());
+            declaration, target);
     // The Java runtime of preparation; while its asset is neither published nor cached and no
     // recipe JDK links it, deps reports it unavailable.
     try {
@@ -225,7 +225,7 @@ int deps_command(const Arguments &args, const Emit &emit) {
 }
 
 int build_command(const Arguments &args, const Emit &emit) {
-    const auto selection = build_target_for(args);
+    const auto selection = build_target_for(args, build_profile_declaration(args));
     const auto &selected = selection.name;
     const auto definition = authoring_profile(args.root, args.profile, selected);
 

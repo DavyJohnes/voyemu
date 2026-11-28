@@ -369,7 +369,7 @@ ProfilePreparationArtifacts prepare_profile_artifacts(const std::filesystem::pat
                                                       std::string_view target) {
     const auto profile = profile_definition(root, name, target);
     const auto jdk = profile_preparation_jdk(
-            root, requested_jdk, embedded_toolchain_manifest().at("javaHelper"), !target.empty());
+            root, requested_jdk, embedded_toolchain_manifest().at("javaHelper"), profile, target);
     const auto profile_pin = sha256_bytes(authoring_profile_bytes(root, name, target));
     const auto logical = native_profile_android_inputs(root, name);
 

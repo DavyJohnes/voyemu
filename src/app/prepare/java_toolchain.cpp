@@ -700,15 +700,34 @@ std::filesystem::path java_helper_recipe_jdk(const std::filesystem::path &root,
 
 std::filesystem::path profile_preparation_jdk(const std::filesystem::path &root,
                                               const std::filesystem::path &requested,
-                                              const Json &helper_pin, bool target) {
-    if (!target || helper_pin.value("profileTargetSchema", Json{}) == 1) {
+                                              const Json &helper_pin, const Json &profile,
+                                              std::string_view selected) {
+    if (selected.empty()) {
+        return requested;
+    }
+
+    const auto &target = profile.contains("target")
+                                 ? profile.at("target")
+                                 : profile.at("targets").at(std::string(selected));
+    const bool legacy_resume = target.at("guestAbi") == "x86_64" && profile.contains("patches") &&
+                               profile.at("patches").contains("passion-api30-secondary-navigation");
+    const char *missing = nullptr;
+
+    if (helper_pin.value("profileTargetSchema", Json{}) != 1) {
+        missing = "profile build targets";
+    } else if (legacy_resume && helper_pin.value("legacyActivityResume", Json{}) != true) {
+        missing = "legacy activity resume on this Android target";
+    }
+
+    if (!missing) {
         return requested;
     }
 
     if (!project_source_checkout(root)) {
-        throw VoyemuError("JAVA_HELPER_ASSET_MISSING",
-                          "the pinned release helper does not support profile build targets; build "
-                          "the machine from the Voyemu source checkout with its developer JDK");
+        throw VoyemuError(
+                "JAVA_HELPER_ASSET_MISSING",
+                "the pinned release helper does not support " + std::string(missing) +
+                        "; build the machine from the Voyemu source checkout with its developer JDK");
     }
 
     return java_helper_recipe_jdk(root, requested);

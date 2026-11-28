@@ -935,8 +935,9 @@ Json build_profile(const std::filesystem::path &root, std::string_view profile,
     root_profile(root, profile);
 
     const auto definition = authoring_profile(root, profile, selected);
-    const auto jdk = profile_preparation_jdk(
-            root, requested_jdk, embedded_toolchain_manifest().at("javaHelper"), !selected.empty());
+    const auto jdk = profile_preparation_jdk(root, requested_jdk,
+                                             embedded_toolchain_manifest().at("javaHelper"),
+                                             definition, selected);
 
     if (std::filesystem::exists(build_target(root, profile, machine)) &&
         profile_feature(definition, "system_upgrade") && !cluster) {

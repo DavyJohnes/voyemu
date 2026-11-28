@@ -387,19 +387,38 @@ void selection_checks(const std::filesystem::path &scratch, const std::filesyste
               java_helper_recipe_jdk(installation, jdk);
           }).starts_with("JAVA_HELPER_ASSET_MISSING:"));
     const Json legacy_helper = Json::object();
+    Json definition{
+            {"targets",
+             {{"primary", {{"guestAbi", "arm64-v8a"}}}, {"other", {{"guestAbi", "x86_64"}}}}},
+            {"patches", {{"passion-api30-secondary-navigation", Json::object()}}}};
     auto compatible_helper = legacy_helper;
-    check(profile_preparation_jdk(installation, {}, legacy_helper, false).empty());
-    check(profile_preparation_jdk(installation, jdk, legacy_helper, false) == jdk);
+    check(profile_preparation_jdk(installation, {}, legacy_helper, {}, {}).empty());
+    check(profile_preparation_jdk(installation, jdk, legacy_helper, {}, {}) == jdk);
     check(failure([&] {
-              profile_preparation_jdk(installation, {}, legacy_helper, true);
+              profile_preparation_jdk(installation, {}, legacy_helper, definition, "primary");
           }).find("does not support profile build targets") != std::string::npos);
-    check(profile_preparation_jdk(root, jdk, legacy_helper, true) == jdk);
+    check(profile_preparation_jdk(root, jdk, legacy_helper, definition, "primary") == jdk);
     compatible_helper["profileTargetSchema"] = 1;
-    check(profile_preparation_jdk(installation, {}, compatible_helper, true).empty());
+    check(profile_preparation_jdk(installation, {}, compatible_helper, definition, "primary")
+                  .empty());
     const auto local_jdk = java_developer_jdk(root);
     ensure_private_directory(local_jdk / "bin");
     std::ofstream(local_jdk / "bin" / ("javac" + std::string(os::executable_suffix))) << "fixture";
-    check(profile_preparation_jdk(root, {}, legacy_helper, true) == local_jdk);
+    check(profile_preparation_jdk(root, {}, legacy_helper, definition, "primary") == local_jdk);
+    check(profile_preparation_jdk(root, {}, compatible_helper, definition, "other") == local_jdk);
+    check(failure([&] {
+              profile_preparation_jdk(installation, {}, compatible_helper, definition, "other");
+          }).find("does not support legacy activity resume") != std::string::npos);
+    auto resolved = definition;
+    resolved["target"] = definition.at("targets").at("other");
+    resolved.erase("targets");
+    check(profile_preparation_jdk(root, jdk, compatible_helper, resolved, "other") == jdk);
+    compatible_helper["legacyActivityResume"] = true;
+    check(profile_preparation_jdk(installation, {}, compatible_helper, resolved, "other").empty());
+    definition.erase("patches");
+    compatible_helper.erase("legacyActivityResume");
+    check(profile_preparation_jdk(installation, {}, compatible_helper, definition, "other")
+                  .empty());
     std::cout << "PASS --jdk selects its java; missing runtime and helper assets reported\n";
 }
 } // namespace

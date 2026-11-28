@@ -38,11 +38,12 @@ std::filesystem::path install_java_helper(
 // JDK of the developer tools; without either it stops with JAVA_HELPER_ASSET_MISSING.
 std::filesystem::path java_helper_recipe_jdk(const std::filesystem::path &root,
                                              const std::filesystem::path &jdk);
-// A selected build target needs a helper that declares profileTargetSchema; otherwise a source
-// checkout builds the helper with its developer JDK.
+// Select a release helper compatible with the target and its recipes, or build from a source
+// checkout using the developer JDK. The profile may be a declaration or a resolved target.
 std::filesystem::path profile_preparation_jdk(const std::filesystem::path &root,
                                               const std::filesystem::path &requested,
-                                              const Json &helper_pin, bool target);
+                                              const Json &helper_pin, const Json &profile,
+                                              std::string_view selected);
 // The java that runs the helper: that of the JDK25+ jdk when given, otherwise that of the Java
 // runtime of this host which install_java_runtime installs from runtime (javaRuntime pins).
 std::filesystem::path java_preparation_java(const std::filesystem::path &root,
