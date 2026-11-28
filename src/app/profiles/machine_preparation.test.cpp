@@ -1690,15 +1690,23 @@ static void root_transition_fixture(const std::filesystem::path &self,
             std::filesystem::remove(stage / file);
         }
 
-        candidate.cancelled = [&] {
+        const bool nochange = std::string_view(mode) == "root-nochange" ||
+                              std::string_view(mode) == "root-offline-nochange";
+        const auto snapshots = stage / "snapshots";
+        constexpr std::size_t unchanged_snapshots = 3;
+        candidate.cancelled = [&, mode, nochange, snapshots] {
+            if (nochange) {
+                // Wait for the baseline and two snapshots from the unchanged adbd. A false
+                // acceptance still has time to complete its confirmation before cancellation.
+                return std::filesystem::exists(snapshots) &&
+                       std::filesystem::file_size(snapshots) >= unchanged_snapshots;
+            }
+
             return std::string_view(mode) == "root-cancelled" &&
                    std::filesystem::exists(stage / "root-requests");
         };
-        const bool nochange = std::string_view(mode) == "root-nochange" ||
-                              std::string_view(mode) == "root-offline-nochange";
 
-        candidate.deadline = std::chrono::steady_clock::now() +
-                             std::chrono::milliseconds(nochange ? 900 : 10000);
+        candidate.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         write_private_json(stage / "fake-adb.json",
                            {{"mode", mode},
                             {"avd", candidate.avd},
@@ -1710,7 +1718,7 @@ static void root_transition_fixture(const std::filesystem::path &self,
         }
 
         std::string failure;
-        const auto begin = std::chrono::steady_clock::now();
+
         try {
             candidate.root_adbd();
         } catch (const VoyemuError &error) {
@@ -1724,6 +1732,7 @@ static void root_transition_fixture(const std::filesystem::path &self,
                              std::string_view(mode) == "root-offline" ||
                              std::string_view(mode) == "root-device-missing" ||
                              std::string_view(mode) == "root-already";
+        std::cout << mode << ": " << (failure.empty() ? "passed" : failure) << '\n';
         check(success == failure.empty());
 
         if (std::string_view(mode) == "root-transition" ||
@@ -1741,15 +1750,12 @@ static void root_transition_fixture(const std::filesystem::path &self,
         }
 
         if (!success && !nochange && std::string_view(mode) != "root-owner-lost") {
-            check(machine_preparation_detail::text(stage / "snapshots").size() <= 2);
+            check(machine_preparation_detail::text(snapshots).size() <= 2);
         }
 
         if (nochange) {
-            check(std::chrono::steady_clock::now() - begin < std::chrono::seconds(2));
-        }
-
-        if (std::string_view(mode) == "root-offline-nochange") {
-            check(failure.find("timeout rooted adbd lifetime transition") != std::string::npos);
+            check(failure == "MACHINE_PREPARATION: candidate preparation cancelled");
+            check(machine_preparation_detail::text(snapshots).size() == unchanged_snapshots);
         }
 
         if (std::string_view(mode) == "root-foreign-serial") {
@@ -1759,8 +1765,6 @@ static void root_transition_fixture(const std::filesystem::path &self,
         if (std::string_view(mode) == "root-offline-wrong-nonce") {
             check(failure.find("guest nonce differs") != std::string::npos);
         }
-
-        std::cout << mode << ": " << (success ? "passed" : failure) << '\n';
     }
 
     candidate.process.terminate(1000);
