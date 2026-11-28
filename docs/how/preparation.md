@@ -24,6 +24,8 @@ On stderr each command names every download with its size and source host, shows
 
 `build` checks the cold boot of each prepared guest without a time limit: it waits for the first cluster frame and for the Android boot, reports the elapsed time once a minute and stops with an error when the guest process exits.
 
+After Android reboots during preparation, `build` gives a HOME activity specified by the profile up to 60 seconds to appear in the package's HOME activity list and to resolve as the exact target of Android's HOME intent. Both checks share this deadline.
+
 The records of each command, including those of the cold boot check, go to its [command log](logs.md#command-log), whose path a failed or interrupted command prints; `--verbose` also shows them on stderr.
 
 `deps` installs the QNX engine from its pinned CI-built asset, see [the qnx-host workflow](../dev/ci.md#the-qnx-host-workflow). While a `prebuilt` pin is pending, `deps` on macOS and Linux builds the engine from its recipe: on macOS with Clang and `/usr/bin/python3` 3.9 or newer from the Command Line Tools, which `xcode-select --install` installs, and the Ninja of the SDK CMake package; on Linux with the pinned Zig, `/usr/bin/python3` 3.9 or newer, `/usr/bin/make` and the Ninja of the SDK CMake package. On Windows it takes only a verified ready-to-run engine of its local cache and otherwise reports the engine unavailable, and machines run without the cluster. An installed engine of the same recipe is reused. On Windows `build` formats the cache image of a machine with `mke2fs.exe` and `mke2fs.conf` of Platform Tools, and the prepared machine carries the formatted `cache.img`.

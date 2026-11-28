@@ -1463,11 +1463,54 @@ static int failure_adb_child(int argc, char **argv) {
         return 0;
     }
 
+    if (mode.starts_with("home-") && argc == 6 && std::string_view(argv[3]) == "shell" &&
+        std::string_view(argv[4]) == "getprop" &&
+        std::string_view(argv[5]) == "qemu.voyemu.token") {
+        std::cout << settings.at("nonce").get<std::string>() << '\n';
+
+        return 0;
+    }
+
     if (argc != 5 || std::string(argv[3]) != "shell") {
         return 3;
     }
 
     const std::string script = argv[4];
+
+    if (mode.starts_with("home-")) {
+        const auto probes = std::filesystem::current_path() / "home-probes";
+        std::string observed;
+        std::ifstream(probes) >> observed;
+
+        if (script.find("'query-activities'") != std::string::npos &&
+            script.ends_with("'-p' 'example.launcher'")) {
+            std::ofstream(probes, std::ios::app) << 'q';
+
+            if (mode == "home-late" && observed.empty()) {
+                std::cout << "PackageManager unavailable\n";
+
+                return 7;
+            }
+
+            std::cout << (mode == "home-late" && observed == "q" ? "No activities found"
+                                                                 : "example.launcher/.Home")
+                      << '\n';
+
+            return 0;
+        }
+
+        if (script.find("'resolve-activity'") != std::string::npos) {
+            std::ofstream(probes, std::ios::app) << 'r';
+            std::cout << (mode == "home-late" && observed == "qqqrq"
+                                  ? "example.launcher/example.launcher.Home"
+                                  : "example.launcher/.Other")
+                      << '\n';
+
+            return 0;
+        }
+
+        return 3;
+    }
 
     if (mode.starts_with("broadcast-")) {
         if (script !=
@@ -1618,10 +1661,8 @@ static int failure_adb_child(int argc, char **argv) {
     return 0;
 }
 
-static void root_transition_fixture(const std::filesystem::path &self,
-                                    const std::filesystem::path &parent) {
-    const auto stage = parent / ("root-transition-" + random_token());
-
+static std::unique_ptr<machine_preparation_detail::Candidate>
+start_candidate_fixture(const std::filesystem::path &self, const std::filesystem::path &stage) {
     ensure_private_directory(stage);
     unsigned port = 46000;
 
@@ -1656,13 +1697,22 @@ static void root_transition_fixture(const std::filesystem::path &self,
 
     check(child.alive() && child.owns_tcp_listener(port) && child.owns_tcp_listener(port + 1) &&
           server.alive() && server.owns_tcp_listener(server_port));
-    machine_preparation_detail::Candidate candidate(stage, stage, stage, self, self, self, port,
-                                                    10000, {});
-    candidate.avd = "root-transition-fixture";
-    candidate.token = random_token();
-    candidate.adb_binding = {port, 35580, server_port, random_token()};
-    candidate.process = std::move(child);
-    candidate.adb_server = std::move(server);
+    auto candidate = std::make_unique<machine_preparation_detail::Candidate>(
+            stage, stage, stage, self, self, self, port, 10000, std::function<bool()>{});
+    candidate->avd = "owned-candidate-fixture";
+    candidate->token = random_token();
+    candidate->adb_binding = {port, 35580, server_port, random_token()};
+    candidate->process = std::move(child);
+    candidate->adb_server = std::move(server);
+
+    return candidate;
+}
+
+static void root_transition_fixture(const std::filesystem::path &self,
+                                    const std::filesystem::path &parent) {
+    const auto stage = parent / ("root-transition-" + random_token());
+    const auto owned = start_candidate_fixture(self, stage);
+    auto &candidate = *owned;
     // A boot has no time limit and leaves the deadline of the other steps untouched: it outlasts
     // that deadline while its checks still run bounded commands.
     {
@@ -1726,7 +1776,7 @@ static void root_transition_fixture(const std::filesystem::path &self,
                            {{"mode", mode},
                             {"avd", candidate.avd},
                             {"nonce", candidate.token},
-                            {"private_server", std::to_string(server_port)}});
+                            {"private_server", std::to_string(candidate.adb_binding.server)}});
 
         if (std::string_view(mode) == "root-owner-lost") {
             candidate.adb_server.terminate(1000);
@@ -1785,6 +1835,56 @@ static void root_transition_fixture(const std::filesystem::path &self,
     candidate.process.terminate(1000);
     candidate.adb_server.terminate(1000);
     std::cout << "root transition barrier passed: " << stage.string() << '\n';
+}
+
+static void candidate_home_readiness_fixture(const std::filesystem::path &self,
+                                             const std::filesystem::path &parent) {
+    using namespace machine_preparation_detail;
+    const auto stage = parent / ("candidate-home-readiness-" + random_token());
+    const auto owned = start_candidate_fixture(self, stage);
+    auto &candidate = *owned;
+    candidate.boots = 2;
+    const Json config{{"home", "example.launcher"}, {"homeActivity", "example.launcher/.Home"}};
+    const auto home_probes = stage / "home-probes";
+
+    auto set_mode = [&](const char *mode) {
+        write_private_json(stage / "fake-adb.json",
+                           {{"mode", mode},
+                            {"avd", candidate.avd},
+                            {"nonce", candidate.token},
+                            {"private_server", std::to_string(candidate.adb_binding.server)}});
+    };
+    const auto original_deadline = Clock::now() + std::chrono::seconds(120);
+    candidate.deadline = original_deadline;
+    set_mode("home-late");
+    check(home_component(candidate, config, false) == "example.launcher/.Home");
+    check(text(home_probes) == "qqqrqr" && candidate.deadline == original_deadline &&
+          !std::filesystem::exists(stage / "home-failure.json"));
+
+    set_mode("home-unresolved");
+    std::filesystem::remove(home_probes);
+    const auto failure_deadline = Clock::now() + std::chrono::seconds(2);
+    candidate.deadline = failure_deadline;
+    bool failed = false;
+
+    try {
+        (void)home_component(candidate, config, false);
+    } catch (const VoyemuError &error) {
+        failed = error.code() == "MACHINE_PREPARATION" &&
+                 std::string_view(error.what())
+                         .starts_with("MACHINE_PREPARATION: timeout configured HOME ready");
+    }
+
+    check(failed && candidate.deadline == failure_deadline);
+    const auto report = read_private_json(stage / "home-failure.json");
+    check(report.at("expected") == config.at("homeActivity") &&
+          report.at("declared") == config.at("homeActivity") &&
+          report.at("resolved") == "example.launcher/.Other" && report.at("boot") == 2 &&
+          report.at("establish") == false);
+
+    candidate.process.terminate(1000);
+    candidate.adb_server.terminate(1000);
+    std::cout << "Cold HOME declaration, exact resolution and bounded failure passed\n";
 }
 
 static void broadcast_fixture(const std::filesystem::path &self,
@@ -3207,6 +3307,13 @@ int main(int argc, char **argv) {
 #ifndef _WIN32
         if (argc == 3 && std::string_view(argv[1]) == "--broadcast-sdk") {
             return failure_sdk_child(static_cast<unsigned>(std::stoul(argv[2])), 45);
+        }
+
+        if (argc == 3 && std::string_view(argv[1]) == "--candidate-home-readiness") {
+            candidate_home_readiness_fixture(std::filesystem::canonical(argv[0]),
+                                             std::filesystem::canonical(argv[2]));
+
+            return 0;
         }
 
         if (argc == 3 && std::string_view(argv[1]) == "--root-transition-fixture") {

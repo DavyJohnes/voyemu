@@ -1063,8 +1063,9 @@ std::string home_component(Candidate &c, const Json &config, bool establish) {
                                       "android.intent.category.HOME",
                                       "-p",
                                       package};
-    const auto declared = c.shell(query);
     std::string component = config.value("homeActivity", std::string{});
+    const bool verify_after_boot = !establish && !component.empty();
+    auto declared = verify_after_boot ? std::string{} : c.shell(query);
 
     if (component.empty()) {
         const auto list = lines(declared);
@@ -1080,25 +1081,51 @@ std::string home_component(Candidate &c, const Json &config, bool establish) {
         component = candidates[0];
     }
 
-    need(home_component_declared(declared, component, package),
-         "configured HOME not among declared activities");
+    if (!verify_after_boot) {
+        need(home_component_declared(declared, component, package),
+             "configured HOME not among declared activities");
+    }
 
     if (establish) {
         c.shell({"cmd", "package", "set-home-activity", "--user", "0", component});
     }
 
+    constexpr int timeout = 60000;
     std::string current;
     try {
+        struct RestoreDeadline {
+            Clock::time_point &deadline;
+            Clock::time_point previous;
+
+            ~RestoreDeadline() {
+                deadline = previous;
+            }
+        } restore_deadline{c.deadline, c.deadline};
+
+        if (verify_after_boot) {
+            // Bound the ADB identity and shell commands by the same deadline as the poll.
+            c.deadline = std::min(c.deadline, Clock::now() + std::chrono::milliseconds(timeout));
+        }
+
         c.wait(
                 [&] {
+                    if (verify_after_boot) {
+                        declared = c.shell(query);
+
+                        if (!home_component_declared(declared, component, package)) {
+                            return false;
+                        }
+                    }
+
                     current = c.shell({"cmd", "package", "resolve-activity", "--brief", "--user",
                                        "0", "-a", "android.intent.action.MAIN", "-c",
                                        "android.intent.category.HOME"});
                     const auto resolved = resolved_home_component(current, package);
 
-                    return resolved && expanded(*resolved) == expanded(component);
+                    return resolved && expanded(*resolved) == expanded(component) &&
+                           (!verify_after_boot || Clock::now() < c.deadline);
                 },
-                60000, "configured HOME ready");
+                timeout, "configured HOME ready");
     } catch (...) {
         try {
             Json report = {{"expected", component},
