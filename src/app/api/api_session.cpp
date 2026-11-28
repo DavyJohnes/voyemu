@@ -625,7 +625,8 @@ Json Api::dispatch_lifecycle(const std::string &op, const Json &request,
     return unhandled_operation();
 }
 
-Json Api::run(const Json &request) {
+Json Api::run(const Json &request, const std::filesystem::path &operation_path,
+              std::string &operation_record_sha256) {
     const auto output = artifacts(root_, request);
     Json report{{"schema", 1},
                 {"api", "voyemu.test"},
@@ -688,22 +689,18 @@ Json Api::run(const Json &request) {
                 report["start_attempt"]["machine"] = create.at("machine");
             }
 
-            Json running{{"schema", 1},
-                         {"operation_id", request.at("operation_id")},
-                         {"request_id", request.at("request_id")},
-                         {"op", "test.run"},
-                         {"status", "running"},
-                         {"outcome", "unknown"},
-                         {"profile", profile(create)},
-                         {"ownership_id", create.at("ownership_id")}};
+            auto running = read_private_json(operation_path);
 
-            if (create.contains("machine")) {
-                running["machine"] = create.at("machine");
+            if (sha256_bytes(running.dump()) != operation_record_sha256) {
+                throw VoyemuError("ADMISSION_STATE", "run receipt differs before launch");
             }
 
-            write_private_json(root_ / ".local/build/automation/operations" /
-                                       (request.at("operation_id").get<std::string>() + ".json"),
-                               running);
+            // Keep the admission binding intact. Launch recovery has its own machine and owner.
+            running["status"] = "running";
+            running["start_attempt"] = report.at("start_attempt");
+            auto running_sha256 = sha256_bytes(running.dump());
+            write_private_json(operation_path, running);
+            operation_record_sha256 = std::move(running_sha256);
             auto session = dispatch(create);
             context["profile"] = session.at("profile");
             context["session"] = session.at("session");

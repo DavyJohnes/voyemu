@@ -4,6 +4,66 @@
 namespace voyemu::api {
 using namespace detail;
 
+namespace {
+std::optional<AdmissionResult>
+nonterminal_operation_admission(const std::filesystem::path &admissions, const std::string &id,
+                                const Json &record) {
+    const auto schema = record.value("schema", Json());
+    const auto op = record.value("op", Json());
+    const auto request_digest = record.value("request_sha256", Json());
+
+    if (!schema.is_number_integer() || schema != 1 || record.value("operation_id", Json()) != id ||
+        !op.is_string() || !recorded(op.get_ref<const std::string &>()) ||
+        !request_digest.is_string() ||
+        !hex_text(request_digest.get_ref<const std::string &>(), 64) ||
+        record.contains("response")) {
+        return std::nullopt;
+    }
+
+    try {
+        const auto scope = text(record, "scope");
+        const auto request_id = text(record, "request_id");
+        const std::string_view identity(scope);
+        const bool scoped = identity.starts_with("session:")
+                                    ? token(identity.substr(8))
+                                    : identity.starts_with("profile:") &&
+                                              valid_profile_name(identity.substr(8));
+
+        if (scoped && std::filesystem::exists(admissions)) {
+            auto admitted = AdmissionStore(admissions, false).lookup(scope, request_id, id);
+
+            if (admitted && admitted->response) {
+                return admitted;
+            }
+        }
+    } catch (
+            const std::exception &) { /* Ignored: an unavailable index leaves the mirror pending. */
+    }
+
+    return std::nullopt;
+}
+
+bool matches_nonterminal_admission(const Json &record, const std::string &id,
+                                   const AdmissionResult &admitted) {
+    if (!admitted.response || !admitted.response->is_object()) {
+        return false;
+    }
+
+    const auto &response = *admitted.response;
+    const auto version = response.value("schema", Json());
+
+    return admitted.operation_id == id && admitted.status == "terminal" &&
+           record.value("operation_id", Json()) == id &&
+           record.value("request_sha256", Json()) == admitted.request_sha256 &&
+           !admitted.operation_record_sha256.empty() &&
+           sha256_bytes(record.dump()) == admitted.operation_record_sha256 &&
+           version.is_number_integer() && version == 1 &&
+           response.value("operation_id", Json()) == id &&
+           response.value("request_id", Json()) == record.value("request_id", Json()) &&
+           response.value("ok", Json()).is_boolean();
+}
+} // namespace
+
 Json Api::dispatch_observe(const std::string &op, const Json &request, Clock::time_point deadline) {
     if (op == "session.observe") {
         const auto timeout = number(request, "timeout_ms", 1000, 0, 60000);
@@ -437,10 +497,11 @@ Json Api::dispatch_observe(const std::string &op, const Json &request, Clock::ti
         std::string id;
         std::optional<AdmissionResult> admitted;
         const auto admissions = root_ / ".local/build/automation/admissions";
+        const bool by_request = request.contains("lookup_request_id");
 
-        if (request.contains("lookup_request_id")) {
+        if (by_request) {
             if (std::filesystem::exists(admissions)) {
-                admitted = AdmissionStore(admissions)
+                admitted = AdmissionStore(admissions, false)
                                    .lookup(admission_scope(request),
                                            text(request, "lookup_request_id"));
             }
@@ -475,11 +536,33 @@ Json Api::dispatch_observe(const std::string &op, const Json &request, Clock::ti
             return record;
         }
 
-        // Durable action responses are bounded at8MiB; allow the small mirror envelope too.
+        // Allow the durable response and its small mirror envelope.
         auto record = read_private_json(path, 8 * 1024 * 1024 + 32768);
+        const auto status = record.value("status", std::string{});
+        const bool running = status == "running" && record.value("op", Json()) == "test.run";
+        const bool nonterminal = status == "pending" || running;
+
+        if (nonterminal && !by_request) {
+            admitted = nonterminal_operation_admission(admissions, id, record);
+        }
 
         if (admitted) {
             if (admitted->response) {
+                // Legacy request lookups already have a scoped reservation. Older run mirrors
+                // omitted their binding. An operation-ID lookup always needs the exact proof.
+                const bool legacy_run = running && !record.contains("scope") &&
+                                        !record.contains("request_sha256") &&
+                                        !record.contains("start_attempt");
+                const bool verify = !by_request ||
+                                    (running ? !legacy_run
+                                             : !admitted->operation_record_sha256.empty());
+
+                if (nonterminal && verify &&
+                    !matches_nonterminal_admission(record, id, *admitted)) {
+                    return Json{
+                            {"operation_id", id}, {"status", "pending"}, {"outcome", "unknown"}};
+                }
+
                 record["response"] = *admitted->response;
                 record["status"] = admitted->status;
             } else if (record.value("status", std::string{}) != "terminal") {
@@ -491,6 +574,8 @@ Json Api::dispatch_observe(const std::string &op, const Json &request, Clock::ti
 
         if (record.value("status", std::string{}) == "terminal" && record.contains("response")) {
             record["outcome"] = terminal_outcome(record.at("response"));
+        } else if (nonterminal) {
+            record.erase("response");
         }
 
         if (record.value("op", std::string{}) == "session.restart") {
@@ -550,11 +635,15 @@ Json Api::dispatch_observe(const std::string &op, const Json &request, Clock::ti
             }
         }
 
-        if ((record.value("op", std::string{}) == "session.start" ||
-             record.value("op", std::string{}) == "test.run") &&
-            record.contains("profile") && record.contains("ownership_id")) {
-            const auto name = profile(record);
-            const auto machine = machine_identity(name, record.value("machine", std::string{}));
+        const auto recorded_op = record.value("op", std::string{});
+        const auto &start = recorded_op == "test.run" && record.contains("start_attempt")
+                                    ? record.at("start_attempt")
+                                    : record;
+
+        if ((recorded_op == "session.start" || recorded_op == "test.run") &&
+            start.contains("profile") && start.contains("ownership_id")) {
+            const auto name = profile(start);
+            const auto machine = machine_identity(name, start.value("machine", std::string{}));
             const auto active_path = session_active_directory(root_, name, machine) /
                                      (name + ".json");
 
@@ -570,7 +659,7 @@ Json Api::dispatch_observe(const std::string &op, const Json &request, Clock::ti
                         auto owner = read_private_json(directory / "automation-owner.json", 4096);
 
                         if (owner.value("ownership_id", std::string{}) ==
-                            record.value("ownership_id", std::string{})) {
+                            start.value("ownership_id", std::string{})) {
                             record["owned_session_observed"] = {
                                     {"id", active.at("session_id")},
                                     {"ownership_id", owner.at("ownership_id")}};

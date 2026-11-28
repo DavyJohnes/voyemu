@@ -41,7 +41,7 @@ void atomic_state(Reservation &reservation, const Json &state) {
 
 AdmissionResult existing(Reservation &lock, const std::string &name,
                          const std::optional<std::string> &expected) {
-    AdmissionResult result{false, name.substr(0, 32), "unknown", std::nullopt, {}};
+    AdmissionResult result{false, name.substr(0, 32), "unknown", std::nullopt, {}, {}};
     auto raw = lock.read_reservation();
     Json reservation;
 
@@ -78,6 +78,7 @@ AdmissionResult existing(Reservation &lock, const std::string &name,
 
         if (state.at("status") == "terminal") {
             result.response = state.at("response");
+            result.operation_record_sha256 = state.value("operation_record_sha256", std::string{});
             result.status = "terminal";
         } else if (state.at("status") != "pending") {
             fail();
@@ -90,9 +91,9 @@ AdmissionResult existing(Reservation &lock, const std::string &name,
 }
 } // namespace
 
-AdmissionStore::AdmissionStore(std::filesystem::path directory)
+AdmissionStore::AdmissionStore(std::filesystem::path directory, bool create)
     : directory_(std::filesystem::absolute(directory).lexically_normal()) {
-    admission::open_store_directory(directory_, true);
+    admission::open_store_directory(directory_, create);
 }
 
 AdmissionResult AdmissionStore::begin(const std::string &scope, const std::string &request_id,
@@ -116,12 +117,17 @@ AdmissionResult AdmissionStore::begin(const std::string &scope, const std::strin
             lock,
             Json{{"operation_id", name.substr(0, 32)}, {"digest", hash}, {"status", "pending"}});
 
-    return {true, name.substr(0, 32), "pending", std::nullopt, std::move(hash)};
+    return {true, name.substr(0, 32), "pending", std::nullopt, std::move(hash), {}};
 }
 
 std::optional<AdmissionResult> AdmissionStore::lookup(const std::string &scope,
-                                                      const std::string &request_id) {
+                                                      const std::string &request_id,
+                                                      std::string_view operation_id) {
     const auto name = key(scope, request_id);
+
+    if (!operation_id.empty() && (operation_id.size() != 32 || !name.starts_with(operation_id))) {
+        return std::nullopt;
+    }
 
     if (!admission::reservation_exists(directory_, name)) {
         return std::nullopt;
@@ -133,7 +139,8 @@ std::optional<AdmissionResult> AdmissionStore::lookup(const std::string &scope,
 }
 
 void AdmissionStore::complete(const std::string &scope, const std::string &request_id,
-                              const std::string &operation_id, const Json &response) {
+                              const std::string &operation_id, const Json &response,
+                              const std::string &operation_record_sha256) {
     auto name = key(scope, request_id);
     Reservation lock(directory_, name, false);
     auto result = existing(lock, name, std::nullopt);
@@ -143,7 +150,8 @@ void AdmissionStore::complete(const std::string &scope, const std::string &reque
     }
 
     if (result.response) {
-        if (*result.response != response) {
+        if (*result.response != response ||
+            result.operation_record_sha256 != operation_record_sha256) {
             fail();
         }
 
@@ -151,9 +159,15 @@ void AdmissionStore::complete(const std::string &scope, const std::string &reque
     }
 
     auto reservation = Json::parse(lock.read_reservation());
-    atomic_state(lock, Json{{"operation_id", operation_id},
-                            {"digest", reservation.at("digest")},
-                            {"status", "terminal"},
-                            {"response", response}});
+    Json terminal{{"operation_id", operation_id},
+                  {"digest", reservation.at("digest")},
+                  {"status", "terminal"},
+                  {"response", response}};
+
+    if (!operation_record_sha256.empty()) {
+        terminal["operation_record_sha256"] = operation_record_sha256;
+    }
+
+    atomic_state(lock, terminal);
 }
 } // namespace voyemu::api

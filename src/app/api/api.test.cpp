@@ -3538,6 +3538,166 @@ int main(int argc, char **argv) try {
         assert(std::filesystem::remove(blocked));
     }
     {
+        auto update = request("vehicle.set");
+        update["expected_revision"] = session.handle({{"op", "status"}}).at("revision");
+        update["values"] = {{"speed", 90}};
+        const auto scope = "session:" + id;
+        const auto key = sha256_bytes(Json::array({scope, update.at("request_id")}).dump());
+        const auto operation_id = key.substr(0, 32);
+        const auto mirror_path = root / ".local/build/automation/operations" /
+                                 (operation_id + ".json");
+        auto blocked = mirror_path;
+        blocked += ".pending";
+        unsigned applied = 0;
+        auto interrupted = transport;
+        interrupted.control = [&](const auto &endpoint, const Json &op, int timeout) {
+            const auto reply = transport.control(endpoint, op, timeout);
+
+            if (op.at("op") == "patch") {
+                assert(reply.at("ok") == true);
+                ++applied;
+                // A directory at the staging path stops the terminal replacement while
+                // leaving the original pending operation file and the admission usable.
+                assert(std::filesystem::create_directory(blocked));
+            }
+
+            return reply;
+        };
+        api::Api interrupted_api(root, "unused-cli", interrupted);
+        const auto response = interrupted_api.call(update);
+        const auto mirror = read_private_json(mirror_path);
+        assert(mirror.at("status") == "pending" && !mirror.contains("response") && applied == 1);
+        auto by_operation = request("operation.get");
+        by_operation["target"] = {{"operation_id", operation_id}};
+        auto by_request = request("operation.get");
+        by_request["target"] = {{"request_id", update.at("request_id")}};
+        const auto indexed = interrupted_api.call(by_request).at("result");
+        const auto direct = interrupted_api.call(by_operation).at("result");
+        assert(indexed.at("status") == "terminal" && direct == indexed);
+        assert(response.at("ok") == true && response == indexed.at("response") &&
+               indexed.at("outcome") == "completed");
+        assert(interrupted_api.call(update) == response && applied == 1 &&
+               read_private_json(mirror_path) == mirror);
+        assert(std::filesystem::remove(blocked));
+
+        auto changed_op = mirror;
+        changed_op["op"] = "multimedia.power";
+        auto changed_digest = mirror;
+        changed_digest["request_sha256"] = std::string(64, '0');
+        auto switched_index = mirror;
+        switched_index["request_id"] = random_token();
+        auto forged_response = mirror;
+        forged_response["response"] = response;
+
+        for (const auto &unverified :
+             {changed_op, changed_digest, switched_index, forged_response}) {
+            write_private_json(mirror_path, unverified);
+
+            for (const auto &lookup : {by_operation, by_request}) {
+                const auto pending = interrupted_api.call(lookup).at("result");
+                assert(pending.at("status") == "pending" && pending.at("outcome") == "unknown" &&
+                       !pending.contains("response") && applied == 1);
+            }
+        }
+
+        write_private_json(mirror_path, mirror);
+    }
+    {
+        bool admission_recovered = false, mirror_recovered = false;
+
+        for (const bool block_admission : {true, false}) {
+            auto scenario = create_run;
+            scenario["request_id"] = random_token();
+            scenario["start"] = {{"profile", name}, {"with_cluster", false}};
+            scenario["cleanup"] = "leave_running";
+            scenario["artifact_dir"] =
+                    (root / ".local/build/tmp" /
+                     (block_admission ? "run-receipt-admission" : "run-receipt-mirror"))
+                            .string();
+            scenario["cases"] = Json::array({{{"id", "status"}, {"op", "session.status"}}});
+            const auto key = sha256_bytes(
+                    Json::array({"profile:" + name, scenario.at("request_id")}).dump());
+            const auto operation_id = key.substr(0, 32);
+            const auto automation = root / ".local/build/automation";
+            const auto mirror = automation / "operations" / (operation_id + ".json");
+            const auto blocked = block_admission
+                                         ? automation / "admissions" / (key + ".pending")
+                                         : std::filesystem::path(mirror.string() + ".pending");
+            auto by_operation = request("operation.get");
+            by_operation.erase("session");
+            by_operation["target"] = {{"operation_id", operation_id}};
+            auto by_request = by_operation;
+            by_request["target"] = {{"request_id", scenario.at("request_id")}};
+            api::Api observer(root, "unused-cli", transport);
+            unsigned launches = 0;
+            auto interrupted = transport;
+            interrupted.create = [&](const Json &launch) {
+                ++launches;
+                write_private_json(directory / "automation-owner.json",
+                                   {{"schema", 1},
+                                    {"session_id", id},
+                                    {"ownership_id", launch.at("ownership_id")}});
+                const auto during = observer.call(by_operation).at("result");
+                assert(during.at("status") == "running" && !during.contains("response"));
+                assert(during.at("owned_session_observed").at("id") == id);
+                assert(during.at("owned_session_observed").at("ownership_id") ==
+                       launch.at("ownership_id"));
+
+                if (block_admission) {
+                    write_private_json(blocked, Json::object());
+                } else {
+                    assert(std::filesystem::create_directory(blocked));
+                }
+
+                return Json{{"ok", true}, {"session_id", id}};
+            };
+            api::Api runner(root, "unused-cli", interrupted);
+            const auto response = runner.call(scenario);
+            assert(response.at("ok") == true && response.at("result").at("status") == "passed");
+            assert(response.at("operation_id") == operation_id);
+            const auto indexed = observer.call(by_request).at("result");
+            const auto direct = observer.call(by_operation).at("result");
+            const auto duplicate = runner.call(scenario);
+            assert(indexed.at("status") == "terminal" && indexed.at("outcome") == "completed");
+            assert(indexed.at("response") == response && launches == 1);
+
+            if (block_admission) {
+                admission_recovered = duplicate == response && direct.at("response") == response;
+            } else {
+                mirror_recovered = direct == indexed && duplicate == response;
+            }
+
+            assert(std::filesystem::remove(blocked));
+
+            if (!block_admission) {
+                const auto running = read_private_json(mirror);
+                auto mismatched = running;
+                mismatched["start_attempt"]["ownership_id"] = random_token();
+                write_private_json(mirror, mismatched);
+
+                for (const auto &lookup : {by_operation, by_request}) {
+                    const auto unverified = observer.call(lookup).at("result");
+                    assert(unverified.at("status") != "terminal" &&
+                           unverified.at("outcome") == "unknown" &&
+                           !unverified.contains("response"));
+                }
+
+                write_private_json(mirror, running);
+            }
+
+            write_private_json(directory / "automation-owner.json",
+                               {{"schema", 1}, {"session_id", id}, {"ownership_id", owner}});
+        }
+
+        if (!admission_recovered || !mirror_recovered) {
+            std::cerr << "test.run receipt recovery: admission write failure="
+                      << admission_recovered << ", mirror write failure=" << mirror_recovered
+                      << '\n';
+        }
+
+        assert(admission_recovered && mirror_recovered);
+    }
+    {
         const auto saturation = [](const char *message) {
             return Json{{"ok", false}, {"error", message}};
         };

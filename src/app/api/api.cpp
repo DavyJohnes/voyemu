@@ -1487,7 +1487,7 @@ Json Api::call(const Json &supplied) {
     // Destruction releases the private wheel lease before the global writer.
     std::unique_ptr<Lock> wheel_lease, cancellation_gate;
     std::unique_ptr<AdmissionStore> admission;
-    std::string scope, request_id, request_sha256;
+    std::string scope, request_id, request_sha256, operation_record_sha256;
     bool admitted = false, public_ui = false;
 
     contacted_ = false;
@@ -1590,6 +1590,11 @@ Json Api::call(const Json &supplied) {
 
             operation_path = root_ / ".local/build/automation/operations" /
                              (response.at("operation_id").get<std::string>() + ".json");
+
+            if (admitted) {
+                operation_record_sha256 = sha256_bytes(pending.dump());
+            }
+
             write_private_json(operation_path, pending);
 
             // Admission receipts remain recoverable even when the execution writer is busy.
@@ -1647,7 +1652,9 @@ Json Api::call(const Json &supplied) {
                 op == "session.ui" ? received + std::chrono::milliseconds(number(
                                                         request, "timeout_ms", 5000, 1, 30000))
                                    : Clock::time_point{};
-        response["result"] = dispatch(request, ui_deadline);
+        response["result"] = op == "test.run"
+                                     ? run(request, operation_path, operation_record_sha256)
+                                     : dispatch(request, ui_deadline);
 
         response["ok"] = true;
 
@@ -1671,7 +1678,7 @@ Json Api::call(const Json &supplied) {
         response["elapsed_ms"] = (monotonic_us() - start) / 1000.;
     }
 
-    bool terminal_saved = false;
+    bool receipt_saved = false;
 
     if (!operation_path.empty()) {
         try {
@@ -1680,33 +1687,32 @@ Json Api::call(const Json &supplied) {
             terminal["response"] = response;
             terminal["outcome"] = terminal_outcome(response);
             write_private_json(operation_path, terminal, operation_record_limit);
-            terminal_saved = true;
-        } catch (const std::exception &) {
-            response["ok"] = false;
-            response["error"] = {
-                    {"code", "TEST_OPERATION_RECORD"},
-                    {"message", "Operation completed but its durable receipt could not be saved"},
-                    {"retryable", false},
-                    {"outcome", "unknown"}};
+            receipt_saved = true;
+        } catch (
+                const std::exception &) { /* Ignored: the admission can still preserve the reply. */
         }
     }
 
     if (admitted) {
         try {
             admission->complete(scope, request_id, response.at("operation_id").get<std::string>(),
-                                response);
-        } catch (const std::exception &) {
-            // A committed terminal operation record survives a secondary admission write failure.
-            if (!terminal_saved) {
-                response["ok"] = false;
-                response["error"] = {
-                        {"code", "TEST_OPERATION_RECORD"},
-                        {"message",
-                         "Action receipt could not be committed; this request must not be replayed"},
-                        {"retryable", false},
-                        {"outcome", "unknown"}};
-            }
+                                response, operation_record_sha256);
+            receipt_saved = true;
+        } catch (const std::exception
+                         &) { /* Ignored: the operation record may already hold the reply. */
         }
+    }
+
+    if (!receipt_saved && (admitted || !operation_path.empty())) {
+        response["ok"] = false;
+        response["error"] = {
+                {"code", "TEST_OPERATION_RECORD"},
+                {"message",
+                 admitted
+                         ? "Action receipt could not be committed; this request must not be replayed"
+                         : "Operation completed but its durable receipt could not be saved"},
+                {"retryable", false},
+                {"outcome", "unknown"}};
     }
 
     return response;
@@ -1726,10 +1732,6 @@ Json Api::dispatch(const Json &request, Clock::time_point deadline) {
         if (auto reply = (this->*handler)(op, request, deadline); !reply.is_discarded()) {
             return reply;
         }
-    }
-
-    if (op == "test.run") {
-        return run(request);
     }
 
     throw VoyemuError("TEST_UNSUPPORTED", "unknown closed API operation");

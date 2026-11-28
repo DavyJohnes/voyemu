@@ -59,7 +59,8 @@ private:
               bool parallel = false);
     Json cluster_tree(const Json &request, std::chrono::steady_clock::time_point deadline = {});
     Json session_ui(const Json &request, std::chrono::steady_clock::time_point deadline = {});
-    Json run(const Json &request);
+    Json run(const Json &request, const std::filesystem::path &operation_path,
+             std::string &operation_record_sha256);
     // The API error of a thrown failure of the current operation, classified by its progress.
     Json operation_error(const std::exception_ptr &failure) const;
     std::filesystem::path root_, executable_;
