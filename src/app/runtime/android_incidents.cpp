@@ -19,6 +19,7 @@ constexpr std::size_t max_batch_bytes = 60 * 1024;
 constexpr std::size_t max_candidates = 64;
 constexpr auto name_text = "logcat_text";
 constexpr auto name_events = "logcat_events";
+constexpr std::string_view boot_prefix = "VOYEMU_INCIDENT_BOOT ";
 
 std::size_t index(IncidentSource source) {
     return source == IncidentSource::text ? 0 : 1;
@@ -879,5 +880,46 @@ Json AndroidIncidents::read(const Json &requested, std::size_t limit, int timeou
             {"has_more", after < s.seq},
             {"timed_out", timed_out},
             {"entries", std::move(page)}};
+}
+
+std::string_view IncidentLogcatStream::consume(AndroidIncidents &journal, IncidentSource source,
+                                               std::string_view boot,
+                                               const IncidentLogcatBatch &batch,
+                                               std::int64_t now_ms, bool opening_expired) {
+    if (!batch.current_lease) {
+        return "transport_lost";
+    }
+
+    auto output = batch.output;
+
+    if (!verified_) {
+        prefix_ += batch.output;
+        const auto end = prefix_.find('\n');
+
+        if (end == std::string::npos) {
+            if (!batch.terminal_reason.empty()) {
+                return batch.terminal_reason;
+            }
+
+            return prefix_.size() > boot_prefix.size() + 36 || opening_expired
+                           ? "boot_proof_missing"
+                           : std::string_view{};
+        }
+
+        const auto header = std::string_view(prefix_).substr(0, end);
+
+        if (!header.starts_with(boot_prefix) || header.substr(boot_prefix.size()) != boot) {
+            return "boot_proof_mismatch";
+        }
+
+        verified_ = true;
+        output = std::string_view(prefix_).substr(end + 1);
+    }
+
+    // ADB can deliver stdout and EOF together. The journal retains only complete frames.
+    const bool accepted = journal.ingest(source, output, now_ms);
+    prefix_.clear();
+
+    return accepted ? batch.terminal_reason : "logcat_frame_rejected";
 }
 } // namespace voyemu::runtime

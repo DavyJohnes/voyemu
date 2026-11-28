@@ -445,8 +445,7 @@ private:
     struct AndroidIncidentReader {
         AndroidEmbeddedAdb::Stream stream;
         std::optional<AndroidEmbeddedAdb::Lease> lease;
-        std::string prefix;
-        bool verified = false;
+        runtime::IncidentLogcatStream logcat;
         std::chrono::steady_clock::time_point next_open{}, opening_deadline{};
     };
     std::array<AndroidIncidentReader, 2> android_incident_readers_;

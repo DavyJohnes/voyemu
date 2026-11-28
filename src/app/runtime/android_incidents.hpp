@@ -28,4 +28,21 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+struct IncidentLogcatBatch {
+    std::string_view output, terminal_reason;
+    bool current_lease;
+};
+
+class IncidentLogcatStream {
+public:
+    // Returns the reason to retire the reader, or an empty view while it can continue.
+    std::string_view consume(AndroidIncidents &journal, IncidentSource source,
+                             std::string_view boot, const IncidentLogcatBatch &batch,
+                             std::int64_t now_ms, bool opening_expired);
+
+private:
+    std::string prefix_;
+    bool verified_ = false;
+};
 } // namespace voyemu::runtime

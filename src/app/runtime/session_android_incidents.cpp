@@ -9,7 +9,6 @@ using namespace std::chrono_literals;
 using runtime::IncidentSource;
 
 constexpr std::array sources{IncidentSource::text, IncidentSource::events};
-constexpr std::string_view boot_prefix = "VOYEMU_INCIDENT_BOOT ";
 
 std::vector<std::string> incident_shell(IncidentSource source) {
     std::string command = "set -e; boot=$(cat /proc/sys/kernel/random/boot_id); "
@@ -137,48 +136,18 @@ void Session::poll_android_incidents() {
 
         const auto update = reader.stream.poll();
 
-        if (!transport->current(*reader.lease)) {
-            lost("transport_lost");
-            continue;
-        }
+        const std::string_view terminal_reason = !update.error_output.empty() ? "logcat_unavailable"
+                                                 : !update.terminal           ? std::string_view{}
+                                                 : update.status == ADB_STATUS_TRUNCATED
+                                                         ? "transport_overflow"
+                                                         : "stream_ended";
+        const auto reason = reader.logcat.consume(
+                *monitor, source, boot,
+                {update.output, terminal_reason, transport->current(*reader.lease)}, now_ms,
+                now >= reader.opening_deadline);
 
-        if (!update.error_output.empty() || update.terminal) {
-            const auto reason = !update.error_output.empty()            ? "logcat_unavailable"
-                                : update.status == ADB_STATUS_TRUNCATED ? "transport_overflow"
-                                                                        : "stream_ended";
+        if (!reason.empty()) {
             lost(reason);
-            continue;
-        }
-
-        if (!reader.verified) {
-            reader.prefix += update.output;
-            const auto end = reader.prefix.find('\n');
-
-            if (end == std::string::npos) {
-                if (reader.prefix.size() > boot_prefix.size() + 36 ||
-                    now >= reader.opening_deadline) {
-                    lost("boot_proof_missing");
-                }
-
-                continue;
-            }
-
-            const auto header = std::string_view(reader.prefix).substr(0, end);
-
-            if (!header.starts_with(boot_prefix) || header.substr(boot_prefix.size()) != boot) {
-                lost("boot_proof_mismatch");
-                continue;
-            }
-
-            reader.verified = true;
-
-            if (!monitor->ingest(source, std::string_view(reader.prefix).substr(end + 1), now_ms)) {
-                lost("logcat_frame_rejected");
-            }
-
-            reader.prefix.clear();
-        } else if (!monitor->ingest(source, update.output, now_ms)) {
-            lost("logcat_frame_rejected");
         }
     }
 

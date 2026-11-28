@@ -253,6 +253,76 @@ void reconnect_discards_retained_frames_and_keeps_new_frames() {
     assert(monitor.read(after.at("cursor"), 16, 0).at("entries").empty());
 }
 
+void terminal_batch_keeps_complete_frames_before_gap(bool combined_preamble) {
+    AndroidIncidents monitor("test-session", "test-stream");
+    voyemu::runtime::IncidentLogcatStream stream;
+
+    monitor.observe_boot(first_boot, 7);
+    const auto preamble = std::string("VOYEMU_INCIDENT_BOOT ") + first_boot + "\n";
+    const auto baseline = text("unrelated", "retained tail");
+    std::string output;
+
+    if (combined_preamble) {
+        output = preamble + baseline;
+    } else {
+        assert(stream.consume(monitor, IncidentSource::text, first_boot, {preamble, {}, true}, 0,
+                              false)
+                       .empty());
+        assert(stream.consume(monitor, IncidentSource::text, first_boot, {baseline, {}, true}, 1,
+                              false)
+                       .empty());
+    }
+
+    const auto cursor = monitor.read({}, 16, 0).at("cursor");
+    const auto crash = java_fatal();
+    output += crash + crash.substr(0, crash.size() - 1);
+    const auto loss = stream.consume(monitor, IncidentSource::text, first_boot,
+                                     {output, "stream_ended", true}, 100, false);
+    assert(loss == "stream_ended");
+    monitor.lost(IncidentSource::text, loss);
+
+    const auto entries = monitor.read(cursor, 16, 0).at("entries");
+    assert(entries.size() == 2);
+    const auto &incident = entries.at(0).at("incident");
+    assert(incident.at("kind") == "java_fatal" && incident.at("boot_id") == first_boot);
+    assert(incident.at("stack").at("frames").size() == 1);
+    assert(entries.at(1).at("type") == "gap" && entries.at(1).at("reason") == loss);
+}
+
+void retired_lease_and_old_boot_discard_terminal_output() {
+    AndroidIncidents monitor("test-session", "test-stream");
+    voyemu::runtime::IncidentLogcatStream stream;
+
+    monitor.observe_boot(first_boot, 7);
+    const auto preamble = std::string("VOYEMU_INCIDENT_BOOT ") + first_boot + "\n";
+    const auto retained = preamble + java_fatal();
+    assert(stream.consume(monitor, IncidentSource::text, first_boot, {retained, {}, true}, 0, false)
+                   .empty());
+    const auto cursor = monitor.read({}, 16, 0).at("cursor");
+    const auto crash = java_fatal();
+    const auto loss = stream.consume(monitor, IncidentSource::text, first_boot,
+                                     {crash, "stream_ended", false}, 100, false);
+    assert(loss == "transport_lost");
+    monitor.lost(IncidentSource::text, loss);
+    const auto lost = monitor.read(cursor, 16, 0);
+    assert(lost.at("entries").size() == 1);
+    assert(lost.at("entries").at(0).at("reason") == "transport_lost");
+
+    monitor.observe_boot(second_boot, 8);
+    const auto new_epoch = monitor.read(lost.at("cursor"), 16, 0);
+    assert(new_epoch.at("entries").size() == 1);
+    assert(new_epoch.at("entries").at(0).at("reason") == "boot_changed");
+
+    voyemu::runtime::IncidentLogcatStream next_stream;
+    const auto stale = next_stream.consume(monitor, IncidentSource::text, second_boot,
+                                           {retained + crash, "stream_ended", true}, 200, false);
+    assert(stale == "boot_proof_mismatch");
+    monitor.lost(IncidentSource::text, stale);
+    const auto rejected = monitor.read(new_epoch.at("cursor"), 16, 0);
+    assert(rejected.at("entries").empty());
+    assert(rejected.at("sources").at("logcat_text").at("reason") == stale);
+}
+
 void native_boundaries_and_retention() {
     AndroidIncidents monitor("test-session", "test-stream", 3);
 
@@ -296,6 +366,9 @@ int main() try {
     retirement_publishes_accepted_frames(Retirement::replace_boot);
     retirement_publishes_accepted_frames(Retirement::lose_boot);
     retirement_publishes_accepted_frames(Retirement::close);
+    terminal_batch_keeps_complete_frames_before_gap(false);
+    terminal_batch_keeps_complete_frames_before_gap(true);
+    retired_lease_and_old_boot_discard_terminal_output();
     native_boundaries_and_retention();
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
