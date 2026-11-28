@@ -1059,9 +1059,31 @@ int main(int argc, char **argv) try {
                     {"sha256", archive},
                     {"features", Json::object()},
                     {"clean_base", clean_base}};
+            auto portable = read_private_json(selected_machine / "runtime.json");
+
+            if (check_portable) {
+                const auto sha = sha256_file(data / "kernel-ranchu");
+                auto kernel = embedded_profile(qinggan09_profile())
+                                      .at("definition")
+                                      .at("android")
+                                      .at("development_kernel");
+                kernel["sha256"] = sha;
+                kernel["url"] =
+                        "https://github.com/voyemu/voyemu-deps/releases/download/kernel-fixture-" +
+                        sha.substr(0, 8) + "/Image";
+                definition["android"]["development_kernel"] = kernel;
+                portable["android"]["development_kernel"] = kernel;
+                auto &boot = portable["android"]["boot_files"];
+
+                for (const auto &[name, pin] : clean_base.at("boot_files").items()) {
+                    boot[name] = {{"file", "android/" + name},
+                                  {"sha256", pin},
+                                  {"bytes", std::filesystem::file_size(data / name)}};
+                }
+            }
+
             write_private_json(profile / "profile.json", definition);
             write_private_json(selected_machine / "profile.json", definition);
-            auto portable = read_private_json(selected_machine / "runtime.json");
             portable["profile_sha256"] = sha256_file(selected_machine / "profile.json");
             portable["candidate_receipt_sha256"] = std::string(64, '1');
             portable["resources"] = resources;
@@ -1284,6 +1306,62 @@ int main(int argc, char **argv) try {
                 write_private_json(selected_machine / "runtime.json", invalid);
                 const auto refused = run({"check"});
                 require(refused.exit_code != 0, "check accepted invalid portable metadata");
+                write_private_json(selected_machine / "runtime.json", portable);
+                const auto current_kernel = data / "kernel-ranchu";
+                const auto current_launch = read_private_json(android_file);
+                const auto &launch_pins = current_launch.at("pins");
+                require(std::any_of(launch_pins.begin(), launch_pins.end(),
+                                    [&](const auto &pin) {
+                                        return pin.at("path") == current_kernel.string() &&
+                                               pin.at("sha256") == sha256_file(current_kernel);
+                                    }),
+                        "host binding omitted the fixture's development kernel pin");
+                require(run({"check"}).exit_code == 0,
+                        "check failed before the bound machine moved");
+
+                const auto moved = root / "relocated" / selected_machine.filename();
+                ensure_private_directory(moved.parent_path());
+                std::filesystem::rename(selected_machine, moved);
+                const auto bound = read_private_json(activation_file);
+                auto unrelated = bound;
+                unrelated["manifest_sha256"] = std::string(64, '0');
+                write_private_json(activation_file, unrelated);
+                require(run({"check", moved.string()}).exit_code != 0,
+                        "check treated a different manifest as a relocated binding");
+                write_private_json(activation_file, bound);
+
+                const auto snapshot = [&] {
+                    std::map<std::filesystem::path, Json> files;
+
+                    for (const auto &entry : std::filesystem::recursive_directory_iterator(root)) {
+                        const auto status = entry.symlink_status();
+                        auto &value = files[entry.path()];
+
+                        if (std::filesystem::is_symlink(status)) {
+                            value = std::filesystem::read_symlink(entry.path()).string();
+                        } else if (std::filesystem::is_regular_file(status)) {
+                            value = cache_file_identity(entry.path());
+                        }
+                    }
+
+                    return files;
+                };
+                const auto before_move_check = snapshot();
+                const auto moved_check = run({"check", moved.string()});
+                require(moved_check.exit_code == 0,
+                        "check failed after moving the bound machine: " + moved_check.output);
+                require(snapshot() == before_move_check, "check rewrote the moved installation");
+
+                const auto moved_kernel = moved / "android/kernel-ranchu";
+                const auto kernel_size = std::filesystem::file_size(moved_kernel);
+                { std::ofstream(moved_kernel) << std::string(kernel_size, 'x'); }
+                const auto before_bad_check = snapshot();
+                const auto bad_kernel = run({"check", moved.string()});
+                require(bad_kernel.exit_code != 0 &&
+                                bad_kernel.output.find("input pin differs") != std::string::npos,
+                        "check accepted a changed kernel at the new path: " + bad_kernel.output);
+                require(snapshot() == before_bad_check,
+                        "failed check rewrote the moved installation");
                 std::filesystem::remove_all(root);
                 std::cout
                         << "Portable check and public start/stop handle an exact Wine alias without changing guest data\n";

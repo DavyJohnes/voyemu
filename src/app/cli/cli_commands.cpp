@@ -319,7 +319,7 @@ int build_command(const Arguments &args, const Emit &emit) {
 int check_command(const Arguments &args, const Emit &emit) {
     const auto prepared = voyemu::profile_launch_directory(args.root, args.profile, args.machine);
     Json portable, activation = Json::object();
-    bool foreign_host = false, current_seed = false;
+    bool audit_cached_launch = true, current_seed = false;
 
     if (voyemu::portable_runtime_available(args.root, args.profile, args.machine,
                                            args.machine_path)) {
@@ -331,19 +331,27 @@ int check_command(const Arguments &args, const Emit &emit) {
         if (voyemu::ordinary_native_launch_file(prepared / "activation.json")) {
             activation = voyemu::read_private_json(prepared / "activation.json");
             const auto manifest_sha = voyemu::sha256_file(seed / "runtime.json");
-            foreign_host = voyemu::portable_configuration_from_other_host(
+            const bool foreign_host = voyemu::portable_configuration_from_other_host(
                     activation, args.root, args.profile, args.machine, seed, manifest_sha);
+            const bool same_manifest = activation.value("manifest_sha256", std::string{}) ==
+                                       manifest_sha;
+            const bool relocated = !foreign_host && same_manifest &&
+                                   activation.value("schema", 0) == 1 &&
+                                   !voyemu::portable_configuration_relocated_from(
+                                            activation, args.profile, args.machine, seed)
+                                            .empty();
+            audit_cached_launch = !foreign_host && !relocated;
             current_seed = activation.value("kind", std::string{}) == "runtime-configuration" &&
                            activation.value("profile", std::string{}) == args.profile &&
                            voyemu::canonical_machine_name(
                                    args.profile, activation.value("machine", std::string{})) ==
                                    args.machine.name &&
                            activation.value("seed", std::string{}) == seed.string() &&
-                           activation.value("manifest_sha256", std::string{}) == manifest_sha;
+                           same_manifest;
         }
     }
 
-    if (!foreign_host) {
+    if (audit_cached_launch) {
         if (voyemu::ordinary_native_launch_file(prepared / "android-launch.json") &&
             !(current_seed && activation.value("android_rebind_pending", false))) {
             auto launch = voyemu::read_private_json(prepared / "android-launch.json");

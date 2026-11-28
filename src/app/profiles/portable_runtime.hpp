@@ -245,6 +245,11 @@ bool portable_configuration_from_other_host(const Json &record, const std::files
                                             const MachineIdentity &machine,
                                             const std::filesystem::path &seed,
                                             std::string_view manifest_sha);
+// A moved machine keeps its directory name after its original path disappears.
+std::filesystem::path portable_configuration_relocated_from(const Json &record,
+                                                            std::string_view profile,
+                                                            const MachineIdentity &machine,
+                                                            const std::filesystem::path &seed);
 // Configuration-only first binding of an external portable machine. Uses installed
 // host dependencies and tiny writable overlays; never copies or SHA-audits guest images.
 std::filesystem::path bind_machine_configuration(const std::filesystem::path &root,

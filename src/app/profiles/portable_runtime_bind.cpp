@@ -74,6 +74,55 @@ bool portable_configuration_from_other_host(const Json &record, const std::files
            same_wine_host_path(record.value("seed", std::string{}), seed);
 }
 
+static bool missing_seed(const std::filesystem::path &path) {
+    if (!path.is_absolute() || path.lexically_normal() != path) {
+        return false;
+    }
+
+    std::error_code error;
+    const auto status = std::filesystem::symlink_status(path, error);
+
+    if ((error && error != std::errc::no_such_file_or_directory) ||
+        status.type() != std::filesystem::file_type::not_found) {
+        return false;
+    }
+
+    for (const auto &parent : os::ancestors(path.parent_path())) {
+        error.clear();
+        const auto state = std::filesystem::symlink_status(parent, error);
+
+        if (error == std::errc::no_such_file_or_directory) {
+            continue;
+        }
+
+        if (error || std::filesystem::is_symlink(state)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+std::filesystem::path portable_configuration_relocated_from(const Json &record,
+                                                            std::string_view profile,
+                                                            const MachineIdentity &machine,
+                                                            const std::filesystem::path &seed) {
+    if (record.value("kind", std::string{}) != "runtime-configuration" ||
+        record.value("profile", std::string{}) != profile ||
+        canonical_machine_name(profile, record.value("machine", std::string{})) != machine.name ||
+        seed.filename() != machine.name) {
+        return {};
+    }
+
+    const std::filesystem::path prior_seed = record.value("seed", std::string{});
+
+    if (prior_seed == seed || prior_seed.filename() != machine.name || !missing_seed(prior_seed)) {
+        return {};
+    }
+
+    return prior_seed;
+}
+
 std::filesystem::path bind_machine_configuration(const std::filesystem::path &root,
                                                  std::string_view profile,
                                                  const MachineIdentity &machine,
@@ -782,55 +831,17 @@ std::filesystem::path bind_machine_configuration(const std::filesystem::path &ro
     bool rebind_configuration = false, foreign_host = false;
     std::filesystem::path relocated_from;
     Json relocation_record, relocated_activation;
-    const auto missing_seed = [&](const std::filesystem::path &path) {
-        if (!path.is_absolute() || path.lexically_normal() != path) {
-            return false;
-        }
-
-        std::error_code error;
-        const auto status = std::filesystem::symlink_status(path, error);
-
-        if ((error && error != std::errc::no_such_file_or_directory) ||
-            status.type() != std::filesystem::file_type::not_found) {
-            return false;
-        }
-
-        for (const auto &parent : os::ancestors(path.parent_path())) {
-            error.clear();
-            const auto state = std::filesystem::symlink_status(parent, error);
-
-            if (error == std::errc::no_such_file_or_directory) {
-                continue;
-            }
-
-            if (error || std::filesystem::is_symlink(state)) {
-                return false;
-            }
-        }
-
-        return true;
-    };
 
     if (std::filesystem::exists(cached / "activation.json")) {
         const auto record = read_private_json(cached / "activation.json");
         need(record.at("profile") == profile, "cached profile identity differs");
         const std::filesystem::path prior_seed = record.value("seed", std::string{});
-        const auto selected_name = machine.name;
         foreign_host = portable_configuration_from_other_host(record, root, profile, machine, seed,
                                                               sha256_bytes(text));
         need(prior_seed.empty() || prior_seed.is_absolute() || foreign_host,
              "cached seed is not a verified path on either host");
-        const bool relocated = record.value("kind", std::string{}) == "runtime-configuration" &&
-                               canonical_machine_name(profile,
-                                                      record.value("machine", std::string{})) ==
-                                       machine.name &&
-                               !prior_seed.empty() && prior_seed != seed &&
-                               prior_seed.filename() == selected_name &&
-                               seed.filename() == selected_name && missing_seed(prior_seed);
-
-        if (relocated) {
-            relocated_from = prior_seed;
-        }
+        relocated_from = portable_configuration_relocated_from(record, profile, machine, seed);
+        const bool relocated = !relocated_from.empty();
 
         if (relocated || foreign_host) {
             relocation_record = record;
