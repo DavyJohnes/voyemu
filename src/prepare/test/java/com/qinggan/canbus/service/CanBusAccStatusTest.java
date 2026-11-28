@@ -7,6 +7,7 @@ import com.qinggan.canbus.VehicleState;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 /** The model bridge reports only observed model ACC and reads without model exchanges. */
@@ -21,13 +22,16 @@ public final class CanBusAccStatusTest {
     }
 
     static void await(BooleanSupplier condition, String message) throws InterruptedException {
-        long end = System.nanoTime() + 5_000_000_000L;
+        await(condition, System.nanoTime() + TimeUnit.SECONDS.toNanos(5), message);
+    }
 
-        while (!condition.getAsBoolean() && System.nanoTime() < end) {
-            Thread.sleep(10);
+    static void await(BooleanSupplier condition, long deadline, String message)
+            throws InterruptedException {
+        while (!condition.getAsBoolean()) {
+            long remaining = deadline - System.nanoTime();
+            check(remaining > 0, message);
+            TimeUnit.NANOSECONDS.sleep(Math.min(TimeUnit.MILLISECONDS.toNanos(10), remaining));
         }
-
-        check(condition.getAsBoolean(), message);
     }
 
     static int bridgeThreads() {
