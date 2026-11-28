@@ -46,8 +46,11 @@ std::filesystem::path relative_member(const std::string &name) {
 os::EntryStamp entry(const std::filesystem::path &path, bool directory) {
     ordinary(path);
     const auto stamp = os::entry_stamp(path, directory);
-    path_required(stamp.has_value(),
-                  "ordinary single-link update source entry required: " + path.string());
+
+    if (!stamp) {
+        throw VoyemuError(path_required.code,
+                          "ordinary single-link update source entry required: " + path.string());
+    }
 
     return *stamp;
 }
