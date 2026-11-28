@@ -332,6 +332,13 @@ int main(int argc, char **argv) try {
         }
 
         spec.environment["VOYEMU_NATIVE_FIXTURE_ROOT"] = root.string();
+
+        if (warm_reboot) {
+            // Keep the canonical frontend binding without requiring a display server.
+            spec.environment["SDL_VIDEO_DRIVER"] = "offscreen";
+            spec.environment["SDL_RENDER_DRIVER"] = "software";
+        }
+
         // Latency flows keep control pipe accept and lock-wait records in retained diagnostics.
         spec.environment["VOYEMU_LOG_LEVEL"] = (timings || boot_observation || control_latency ||
                                                 state_flow || slow_startup || clock_observation ||
