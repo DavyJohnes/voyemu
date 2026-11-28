@@ -36,6 +36,7 @@ struct SomeipService {
     unsigned vlan = 0;
     std::uint16_t id = 0, instance = 1;
     std::uint8_t major = 1;
+    std::uint32_t minor = 0;
     std::vector<SomeipEvent> events;
     std::vector<SomeipMethod> methods;
 };

@@ -1,5 +1,6 @@
 #include "qnx_passion_someip.hpp"
 #include "someip_gateway.hpp"
+#include <algorithm>
 #include <cassert>
 #include <iostream>
 #include <string>
@@ -56,6 +57,10 @@ std::string elf(std::string_view vlan, unsigned other_kind = 0) {
     put(out, 0x138, 0x94000000 | ((-6) & 0x3ffffff), 4);
     put(out, 0x13c, 0xd65f03c0, 4);
     put(out, 0x200, 0x2000, 2);
+    put(out, 0x220, 0x2000, 2);
+    put(out, 0x222, 1, 2);
+    put(out, 0x224, 1, 4);
+    put(out, 0x228, 1, 4);
 
     for (const std::size_t record : {0x240, 0x2c0}) {
         put(out, record, 1, 4);
@@ -85,13 +90,13 @@ std::string elf(std::string_view vlan, unsigned other_kind = 0) {
     record(0xc00, other_kind, 2);
     record(0xd00, 3, 9);
     record(0xd60, 0, 1);
-    const std::size_t relocations[][2] = {
-            {0x808, 0xb00}, {0x820, 0x860}, {0x868, 0xb10}, {0x880, 0x960}, {0xd20, 0x890}};
+    const std::size_t relocations[][2] = {{0x808, 0xb00}, {0x820, 0x860}, {0x868, 0xb10},
+                                          {0x880, 0x960}, {0xd20, 0x890}, {0x210, 0x220}};
 
-    for (std::size_t i = 0; i < 5; ++i) {
-        put(out, 0xa80 + 24 * i, relocations[i][0], 8);
-        put(out, 0xa80 + 24 * i + 8, 1027, 8);
-        put(out, 0xa80 + 24 * i + 16, relocations[i][1], 8);
+    for (std::size_t i = 0; i < std::size(relocations); ++i) {
+        put(out, 0xe00 + 24 * i, relocations[i][0], 8);
+        put(out, 0xe00 + 24 * i + 8, 1027, 8);
+        put(out, 0xe00 + 24 * i + 16, relocations[i][1], 8);
     }
 
     out.replace(0xb00, 8, "Wrapper\0"s);
@@ -138,7 +143,7 @@ std::string elf(std::string_view vlan, unsigned other_kind = 0) {
     section(2, 7, 2, 0x400, 24 * (std::size(symbols) + 1), 3);
     section(3, 15, 3, 0x1000, strings.size(), 0);
     section(4, 23, 3, 0x5a0, names.size(), 0);
-    section(5, 33, 4, 0xa80, 24 * 5, 2);
+    section(5, 33, 4, 0xe00, 24 * std::size(relocations), 2);
 
     return out;
 }
@@ -180,6 +185,10 @@ std::string android_elf(std::string_view service, std::uint16_t id) {
     put(out, 0x188, 0x91000210 | (0x300 << 10), 4);
     put(out, 0x18c, 0xd61f0220, 4);
     put(out, 0x200, id, 2);
+    put(out, 0x220, id, 2);
+    put(out, 0x222, 1, 2);
+    put(out, 0x224, 1, 4);
+    put(out, 0x228, 3, 4);
     put(out, 0x240, 1, 4);
     put(out, 0x244, id, 2);
     put(out, 0x240 + 0x28, id, 2);
@@ -225,6 +234,9 @@ std::string android_elf(std::string_view service, std::uint16_t id) {
         put(out, 0xa80 + 24 * i + 8, (7ULL << 32) | 257, 8);
     }
 
+    put(out, 0xab0, 0x210, 8);
+    put(out, 0xab8, 1027, 8);
+    put(out, 0xac0, 0x220, 8);
     put(out, 0xb00, 0x300, 8);
     put(out, 0xb08, (8ULL << 32) | 1026, 8);
     const auto names = "\0.text\0.symtab\0.strtab\0.shstrtab\0.rela.dyn\0.rela.plt\0.plt\0"s;
@@ -243,7 +255,7 @@ std::string android_elf(std::string_view service, std::uint16_t id) {
     section(2, 7, 2, 0x400, 24 * (std::size(symbols) + 1), 3);
     section(3, 15, 3, 0x1000, strings.size(), 0);
     section(4, 23, 3, 0x5a0, names.size(), 0);
-    section(5, 33, 4, 0xa80, 24 * 2, 2);
+    section(5, 33, 4, 0xa80, 24 * 3, 2);
     section(6, 43, 4, 0xb00, 24, 2);
     section(7, 53, 1, 0x180, 0x10, 0);
 
@@ -290,6 +302,8 @@ int main() try {
           {"name":"8155QNX.VehicleDrivingInfo.Notify_f_VehicleDrivingInform.V.Valid","len":1},
           {"name":"8155QNX.VehicleDrivingInfo.Notify_f_VehicleDrivingInform.V.VehicleSpeed","len":4}]}]}]})");
     const auto contract = qnx_passion_someip_contract(elf("VLAN12"), table);
+
+    assert(contract.at("services").at(0).value("minor", 0u) == 1);
     const auto parsed = someip_contract(contract);
 
     assert(parsed.services.size() == 1);
@@ -338,7 +352,14 @@ int main() try {
     // A multimedia client library adds its service on the VLAN its VHAL starts it on.
     const auto door = android_elf("DoorHandleService", 0x114);
     const SomeipClientLibrary libraries[] = {{door, 10}};
-    const auto both = someip_contract(qnx_passion_someip_contract(elf("VLAN12"), table, libraries));
+    const auto prepared = qnx_passion_someip_contract(elf("VLAN12"), table, libraries);
+    const auto &service_entries = prepared.at("services");
+    const auto android = std::find_if(service_entries.begin(), service_entries.end(),
+                                      [](const Json &service) {
+                                          return service.at("name") == "DoorHandleService";
+                                      });
+    assert(android != service_entries.end() && android->value("minor", 0u) == 3);
+    const auto both = someip_contract(prepared);
     assert(both.services.size() == 2);
     const auto &added = both.services[0].name == "DoorHandleService" ? both.services[0]
                                                                      : both.services[1];

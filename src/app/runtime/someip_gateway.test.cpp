@@ -124,7 +124,7 @@ Bytes udp_payload(const Bytes &frame) {
 
 int main() try {
     const auto contract = someip_contract(Json::parse(R"({"schema":1,"services":[
-        {"name":"VehicleDrivingInfo","vlan":12,"service":8192,"instance":1,"major":1,"events":[
+        {"name":"VehicleDrivingInfo","vlan":12,"service":8192,"instance":1,"major":1,"minor":1,"events":[
           {"name":"Notify_f_VehicleDrivingInform","event":32769,"eventgroups":[8192],"bytes":40,"e2e":true,
            "fields":[{"name":"VehicleDrivingInfo.Notify_f_VehicleDrivingInform.VehicleInform.E2E_Header.E2E_Counter","offset":12,"bytes":4},
              {"name":"VehicleSpeed","offset":32,"bytes":4}]}],"methods":[
@@ -155,6 +155,8 @@ int main() try {
     auto offer = udp_payload(frames[0]);
     assert(get(offer, 0, 4) == 0xffff8100 && offer[16] == 0x80 && get(offer, 20, 4) == 16 &&
            offer[24] == 0x01 && get(offer, 28, 2) == 0x2000 && get(offer, 33, 3) == 5);
+    assert(get(offer, 36, 4) == 1);                  // OEM service descriptor requests v1.1.
+    assert(get(udp_payload(frames[1]), 36, 4) == 0); // A legacy pin defaults to v1.0.
     assert(get(offer, 40, 4) == 12 && get(offer, 44, 4) == 0x00090400 &&
            get(offer, 48, 4) == 0xac10700a && get(offer, 54, 2) == SomeipGateway::event_port);
     assert(drain(gateway, now).empty());
@@ -177,6 +179,7 @@ int main() try {
     frames = drain(gateway, now);
     assert(frames.size() == 1 && get(frames[0], 34, 4) == 0xac10701e &&
            udp_payload(frames[0])[16] == 0xc0 && get(frames[0], 0, 6) == 0x020000000022);
+    assert(get(udp_payload(frames[0]), 36, 4) == 1);
 
     // SubscribeEventgroup with the client's UDP endpoint: ACK, then the initial notification.
     Bytes endpoint{0x00, 0x09, 0x04, 0x00};

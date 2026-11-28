@@ -283,7 +283,7 @@ using Table = std::map<std::string, std::map<std::string, const Json *>>;
 // passes.
 void add_clients(const Elf &elf, unsigned given_vlan, const Table &table,
                  std::map<std::string, Json> &services) {
-    std::map<std::string, std::uint16_t> clients;
+    std::map<std::string, std::uint64_t> clients;
     std::map<std::uint64_t, std::string> starts;
 
     for (const auto &[name, symbol] : elf.symbols) {
@@ -294,7 +294,13 @@ void add_clients(const Elf &elf, unsigned given_vlan, const Table &table,
             const auto start = elf.symbols.find("start_" + service + "_client");
 
             if (start != elf.symbols.end() && !services.contains(service)) {
-                clients[service] = static_cast<std::uint16_t>(elf.read(symbol.value, 2));
+                // on_someip_state passes the service descriptor at client_data + 0x10
+                // to someip_find_services. The descriptor carries the requested minor version.
+                const auto descriptor = elf.relative.find(symbol.value + 0x10);
+                need(descriptor != elf.relative.end() &&
+                             elf.read(descriptor->second, 2) == elf.read(symbol.value, 2),
+                     "QNX_PASSION_SOMEIP_SERVICE");
+                clients[service] = descriptor->second;
                 starts[start->second.value] = service;
             }
         }
@@ -322,11 +328,18 @@ void add_clients(const Elf &elf, unsigned given_vlan, const Table &table,
         }
 
         need(vlan >= 1 && vlan <= 4094, "QNX_PASSION_SOMEIP_VLAN");
+        const auto descriptor = clients.at(service);
+        const auto major = elf.read(descriptor + 4, 4);
+        need(major >= 1 && major <= 0xff, "QNX_PASSION_SOMEIP_SERVICE");
         own.insert(service);
-        services[service] = {
-                {"name", service},         {"vlan", vlan}, {"service", clients.at(service)},
-                {"instance", 1},           {"major", 1},   {"events", Json::array()},
-                {"methods", Json::array()}};
+        services[service] = {{"name", service},
+                             {"vlan", vlan},
+                             {"service", elf.read(descriptor, 2)},
+                             {"instance", elf.read(descriptor + 2, 2)},
+                             {"major", major},
+                             {"minor", elf.read(descriptor + 8, 4)},
+                             {"events", Json::array()},
+                             {"methods", Json::array()}};
     }
 
     for (const auto &[name, symbol] : elf.symbols) {
@@ -365,8 +378,8 @@ void add_clients(const Elf &elf, unsigned given_vlan, const Table &table,
                 continue;
             }
 
-            service["instance"] = instance;
-            service["major"] = major;
+            need(service.at("instance") == instance && service.at("major") == major,
+                 "QNX_PASSION_SOMEIP_EVENT_VERSION");
             // Catalogue names follow the service table while its signal widths agree with the
             // decoder; a later field keeps its position only.
             const Json *signals = nullptr;

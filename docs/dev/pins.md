@@ -18,6 +18,8 @@ OEM inputs are pinned by name, size and SHA-256 only; their bytes never enter th
 
 The Passion field catalog `src/app/core/passion_catalog.inc` is generated from an OEM file: `src/app/core/generator/GeneratePassionCatalog.java` reads the SOME/IP service table `H53_SOMEIP_ServiceTable_V6.0.0_OIB_8155_QNX_20240103-142433.json` extracted from `system_la.img` of the Passion profile, checks its SHA-256, which is also the `map_sha256` of a Passion state, and writes the catalog; its Javadoc gives the commands.
 
+During Passion preparation the SOME/IP gateway takes the service ID and the `instance`, `major` and `minor` values from the ELF service descriptors of the pinned OEM clients. These include `usr/bin/ic_service` from `system_la.img`. A retained gateway configuration without a minor version uses zero.
+
 System libraries that a host loads at run time are not downloads and have no pin: on Linux these are libcurl and OpenSSL 3 libcrypto, loaded by their stable names `libcurl.so.4` and `libcrypto.so.3`.
 
 ## Updating a dependency

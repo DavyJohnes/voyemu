@@ -145,10 +145,14 @@ SomeipContract someip_contract(const Json &prepared) {
     SomeipContract contract;
 
     for (const auto &item : prepared.at("services")) {
-        SomeipService service{
-                item.at("name").get<std::string>(),      item.at("vlan").get<unsigned>(),
-                item.at("service").get<std::uint16_t>(), item.at("instance").get<std::uint16_t>(),
-                item.at("major").get<std::uint8_t>(),    {}};
+        SomeipService service{item.at("name").get<std::string>(),
+                              item.at("vlan").get<unsigned>(),
+                              item.at("service").get<std::uint16_t>(),
+                              item.at("instance").get<std::uint16_t>(),
+                              item.at("major").get<std::uint8_t>(),
+                              item.value("minor", std::uint32_t{}),
+                              {},
+                              {}};
 
         if (service.vlan < 1 || service.vlan > 4094) {
             throw VoyemuError("SOMEIP_CONTRACT", "invalid VLAN");
@@ -220,6 +224,7 @@ Json someip_contract_json(const SomeipContract &contract) {
                             {"service", service.id},
                             {"instance", service.instance},
                             {"major", service.major},
+                            {"minor", service.minor},
                             {"events", events},
                             {"methods", methods}});
     }
@@ -494,7 +499,7 @@ void SomeipGateway::offer(unsigned vlan, std::size_t index, const Address &desti
     put(entry, service.instance, 2);
     entry.push_back(service.major);
     put(entry, ttl_seconds, 3);
-    put(entry, 0, 4);
+    put(entry, service.minor, 4);
     const auto own = own_address(vlan);
     std::vector<std::uint8_t> option{0x00, 0x09, 0x04, 0x00};
     option.insert(option.end(), own.begin(), own.end());
