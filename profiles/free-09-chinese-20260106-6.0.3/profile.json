@@ -1135,10 +1135,12 @@
       "type": "apk",
       "input": "original:Gallery",
       "uses": [
-        "component:gallery-arm64-libraries"
+        "component:gallery-arm64-libraries",
+        "component:qg-runtime"
       ],
       "steps": [
-        "api28-gallery-arm64.json"
+        "api28-gallery-arm64.json",
+        "add-qg-runtime.json"
       ],
       "sign": "platform"
     },
@@ -1146,10 +1148,12 @@
       "type": "apk",
       "input": "original:Video",
       "uses": [
-        "component:gallery-arm64-libraries"
+        "component:gallery-arm64-libraries",
+        "component:qg-runtime"
       ],
       "steps": [
-        "api28-gallery-arm64.json"
+        "api28-gallery-arm64.json",
+        "add-qg-runtime.json"
       ],
       "sign": "platform"
     },
@@ -1196,7 +1200,12 @@
     "CloudApp": {
       "type": "apk",
       "input": "original:CloudApp",
-      "steps": [],
+      "uses": [
+        "component:qg-runtime"
+      ],
+      "steps": [
+        "add-qg-runtime.json"
+      ],
       "sign": "platform"
     },
     "WecarFlow": {
@@ -1208,25 +1217,45 @@
     "HiCar": {
       "type": "apk",
       "input": "original:HiCar",
-      "steps": [],
+      "uses": [
+        "component:qg-runtime"
+      ],
+      "steps": [
+        "add-qg-runtime.json"
+      ],
       "sign": "platform"
     },
     "Bill": {
       "type": "apk",
       "input": "original:Bill",
-      "steps": [],
+      "uses": [
+        "component:qg-runtime"
+      ],
+      "steps": [
+        "add-qg-runtime.json"
+      ],
       "sign": "platform"
     },
     "FreeBaike": {
       "type": "apk",
       "input": "original:FreeBaike",
-      "steps": [],
+      "uses": [
+        "component:qg-runtime"
+      ],
+      "steps": [
+        "add-qg-runtime.json"
+      ],
       "sign": "platform"
     },
     "MessageCenter": {
       "type": "apk",
       "input": "original:MessageCenter",
-      "steps": [],
+      "uses": [
+        "component:qg-runtime"
+      ],
+      "steps": [
+        "add-qg-runtime.json"
+      ],
       "sign": "platform"
     },
     "VoiceClone": {
@@ -1247,13 +1276,23 @@
     "UserSettingTracking": {
       "type": "apk",
       "input": "original:UserSettingTracking",
-      "steps": [],
+      "uses": [
+        "component:qg-runtime"
+      ],
+      "steps": [
+        "add-qg-runtime.json"
+      ],
       "sign": "platform"
     },
     "QGAnalyticsService": {
       "type": "apk",
       "input": "original:QGAnalyticsService",
-      "steps": [],
+      "uses": [
+        "component:qg-runtime"
+      ],
+      "steps": [
+        "add-qg-runtime.json"
+      ],
       "sign": "platform"
     }
   },

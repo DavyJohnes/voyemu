@@ -14,6 +14,7 @@ set(CASES_qinggan09
     "Api28PhoneCallWindowGuardTest ROOT NEW NEEDS:${A9}"
     "Api28UsbPlayerGuardTest ROOT NEW PLATFORM NEEDS:${A9}"
     "CameraRecipeDvrEntryTest ORIGINAL:${A9}/Camera.apk"
+    "Qinggan09NvramPackagingTest ROOT NEW NEEDS:${A9}"
     "DriveModeStartupOemTest ROOT WORK ORIGINAL:${A9}/CanBusService-release.apk ${PEPS}/qinggan09/com/qinggan/canbus/service/PepsPowerMode.java ${DONGFENG} dongfeng ORIGINAL:${NXP}/canbus.apk profiles/${NXP}/components/canbus/src/com/qinggan/canbus/service/PepsPowerMode.java ${DONGFENG} dongfeng-nxp"
     "NxpLauncherSeatCardThreadTest ROOT NEW NEEDS:${NXP}"
     "NxpLauncherWindowThreadTest ROOT NEW NEEDS:${NXP}"

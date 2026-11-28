@@ -10,6 +10,8 @@ import java.util.Map;
  * the ARM64 twin of each of its ARM32 libraries.
  */
 public final class OemArm64LibrariesTest {
+    private record MediaDependencies(String component, Path runtime) {}
+
     static void need(boolean b) {
         if (!b) {
             throw new AssertionError();
@@ -20,6 +22,8 @@ public final class OemArm64LibrariesTest {
     public static void main(String[] args) throws Exception {
         Path root = Path.of(args[0]), out = Path.of(args[1]);
         Path archives = root.resolve(".local/toolchains/downloads/sources");
+        var manifest =
+                Json.object(Json.parse(Files.readString(root.resolve("src/app/toolchain.json"))));
         int checked = 0;
 
         if (!OemStockApksTest.hasSigningInputs(root)) {
@@ -41,15 +45,35 @@ public final class OemArm64LibrariesTest {
                 for (var node : Json.object(data.getOrDefault("patches", Map.of())).entrySet()) {
                     var patch = Json.object(node.getValue());
 
-                    if (!(patch.get("uses") instanceof List<?> uses
-                            && uses.size() == 1
-                            && uses.get(0) instanceof String use
-                            && use.startsWith("component:")
-                            && use.endsWith("-arm64-libraries"))) {
+                    var uses = Json.list(patch.getOrDefault("uses", List.of()));
+                    var media =
+                            uses.stream()
+                                    .map(String.class::cast)
+                                    .filter(use ->
+                                            use.startsWith("component:")
+                                                    && use.endsWith("-arm64-libraries"))
+                                    .toList();
+                    boolean hasRuntime = uses.contains(Qinggan09NvramPackagingTest.RUNTIME);
+
+                    if (media.size() != 1 || uses.size() != (hasRuntime ? 2 : 1)) {
                         continue;
                     }
 
                     String id = recipe.getFileName().toString(), name = node.getKey();
+                    Path runtime = null;
+
+                    if (hasRuntime) {
+                        String pin = Qinggan09NvramPackagingTest.runtimePin(manifest, id);
+                        runtime = Qinggan09NvramPackagingTest.runtimeLibrary(root, pin);
+
+                        if (Files.notExists(runtime)) {
+                            System.out.println("SKIP " + id + " " + name + ": qg-runtime absent");
+                            continue;
+                        }
+
+                        NativeCore.pinned(runtime, pin);
+                    }
+
                     var spec = Json.object(Json.obj(data, "original").get(name));
                     Path original =
                             root.resolve(".local/profiles/" + id + "/originals/")
@@ -61,12 +85,19 @@ public final class OemArm64LibrariesTest {
                     }
 
                     need(FilesSupport.hash(original).equals(Json.str(spec, "sha256")));
-                    String component = use.substring("component:".length());
+                    String component = media.getFirst().substring("component:".length());
                     Path descriptor = recipe.resolve("components/" + component + "/component.json");
                     Path source = out.resolve(id + "-" + name).resolve("source");
 
                     if (stageInputs(descriptor, archives, source)) {
-                        check(root, source, recipe, data, name, original);
+                        check(
+                                root,
+                                source,
+                                recipe,
+                                data,
+                                name,
+                                original,
+                                new MediaDependencies(component, runtime));
                         checked++;
                     } else {
                         System.out.println("SKIP " + id + " " + name + ": pinned AAR absent");
@@ -115,9 +146,10 @@ public final class OemArm64LibrariesTest {
             Path recipe,
             Map<String, Object> data,
             String name,
-            Path original)
+            Path original,
+            MediaDependencies dependencies)
             throws Exception {
-        Path out = source.getParent();
+        Path out = source.getParent(), runtime = dependencies.runtime();
         var patch = Json.obj(Json.obj(data, "patches"), name);
         var steps = Json.list(patch.get("steps"));
 
@@ -143,7 +175,12 @@ public final class OemArm64LibrariesTest {
                                                 name.equals("Video")
                                                         ? "usb-video-port-metadata.json"
                                                         : "usb-gallery-port-metadata.json"))
-                                : steps.size() == 1);
+                                : runtime != null
+                                        ? steps.equals(
+                                                List.of(
+                                                        "api28-gallery-arm64.json",
+                                                        "add-qg-runtime.json"))
+                                        : steps.size() == 1);
         String step = (String) steps.get(0);
         var metadata = Json.object(Json.parse(Files.readString(recipe.resolve("patches/" + step))));
         var constants = Json.obj(metadata, "constants");
@@ -175,7 +212,7 @@ public final class OemArm64LibrariesTest {
                         baseline,
                         GalleryArm64Libraries.remove(
                                 constants, api, "arm64-v8a", original, patched, archive, source)));
-        Path produced = build(root, source, recipe, data, name);
+        Path produced = build(root, source, recipe, data, name, dependencies);
 
         if (dvrFramework) {
             var libraries =
@@ -248,6 +285,12 @@ public final class OemArm64LibrariesTest {
                                     .equals("Lcom/voyemu/qgapi/VoyemuUsbPort;"));
         }
 
+        if (runtime != null) {
+            need(
+                    patched.put(Qinggan09NvramPackagingTest.LIBRARY, Files.readAllBytes(runtime))
+                            == null);
+        }
+
         need(GalleryArm64Libraries.same(patched, producedEntries));
         System.out.println(
                 "PASS "
@@ -261,12 +304,25 @@ public final class OemArm64LibrariesTest {
     }
 
     // Builds the patched APK through Artifacts from the declarations of the profile.
-    static Path build(Path root, Path source, Path recipe, Map<String, Object> data, String name)
+    static Path build(
+            Path root,
+            Path source,
+            Path recipe,
+            Map<String, Object> data,
+            String name,
+            MediaDependencies dependencies)
             throws Exception {
-        Path out = source.getParent();
-        String component =
-                ((String) Json.list(Json.obj(Json.obj(data, "patches"), name).get("uses")).get(0))
-                        .substring("component:".length());
+        Path out = source.getParent(), runtime = dependencies.runtime();
+        String component = dependencies.component();
+        var components = new java.util.LinkedHashMap<String, Object>();
+        Map<String, Object> declaredComponents = Json.obj(data, "components");
+
+        components.put(component, declaredComponents.get(component));
+
+        if (runtime != null) {
+            components.put("qg-runtime", declaredComponents.get("qg-runtime"));
+        }
+
         Path privateCache = out.resolve("cache");
 
         Files.createDirectories(privateCache.resolve("sources"));
@@ -292,7 +348,7 @@ public final class OemArm64LibrariesTest {
                                 "original",
                                 Map.of(name, Json.obj(data, "original").get(name)),
                                 "components",
-                                Map.of(component, "components/" + component),
+                                components,
                                 "patches",
                                 Map.of(name, Json.obj(data, "patches").get(name)),
                                 "install",
@@ -348,6 +404,10 @@ public final class OemArm64LibrariesTest {
                             throw new AssertionError("Unexpected Android input: " + logical);
                         },
                         System.out::println);
+
+        if (runtime != null) {
+            engine.useNativeComponent(Qinggan09NvramPackagingTest.RUNTIME, runtime);
+        }
 
         return engine.build().get("patched:" + name);
     }
