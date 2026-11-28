@@ -129,7 +129,16 @@ int deps_command(const Arguments &args, const Emit &emit) {
     // reports it unavailable and machines run without the cluster.
     try {
         result["qnx_host"] = step("qnx_host", [&] {
-            return voyemu::install_qnx_host(args.root, args.offline, preparation_margin);
+            const auto engine = voyemu::install_qnx_host(args.root, args.offline,
+                                                         preparation_margin);
+            const auto binding = voyemu::qnx_host_bindings_path(args.root);
+
+            if (!std::filesystem::exists(std::filesystem::symlink_status(binding))) {
+                // First installation binds this host's verified engine, worker and ANGLE.
+                (void)voyemu::ensure_qnx_host_bindings(args.root, true);
+            }
+
+            return engine;
         });
     } catch (const std::runtime_error &error) {
         if (!std::string_view(error.what()).starts_with("QNX_HOST_ASSET_MISSING:")) {

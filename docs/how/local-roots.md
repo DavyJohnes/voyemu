@@ -5,7 +5,7 @@ Everything Voyemu keeps locally, apart from machines, lives in four roots under 
 | Root | Content | Deleting it |
 | --- | --- | --- |
 | `.local/profiles/` | OEM inputs per profile and shared immutable inputs | Requires importing the OEM inputs again with `fetch` |
-| `.local/toolchains/` | Downloads, installed tools, the Android SDK, the QNX engine and `installed.json` | Requires `deps` and, for a cluster, a new QEMU and ANGLE binding |
+| `.local/toolchains/` | Downloads, installed tools, the Android SDK, the QNX engine and `installed.json` | Restore with `deps` |
 | `.local/build/` | Build trees, temporary jobs and automation receipts | Safe when no build, preparation, session or automation uses it; outputs are rebuilt and saved receipts are lost |
 | `.local/machines/<name>/` | Session state of one machine | Safe when the machine has no session; the next start recreates it and cold-boots Android |
 
@@ -15,7 +15,7 @@ Everything Voyemu keeps locally, apart from machines, lives in four roots under 
 
 ## .local/toolchains
 
-`deps` downloads pinned archives into `.local/toolchains/downloads/` and installs each tool into its own directory, for example `.local/toolchains/native-sdk/` for the Android SDK. There is one canonical copy of each pinned tool, shared by every machine. `installed.json` binds the installed QEMU and ANGLE to this host; machine preparation writes it.
+`deps` downloads pinned archives into `.local/toolchains/downloads/` and installs each tool into its own directory, for example `.local/toolchains/native-sdk/` for the Android SDK. There is one canonical copy of each pinned tool, shared by every machine. `installed.json` binds QEMU and ANGLE to this host. When the QNX engine is available, `deps` creates the binding on first installation and leaves existing bindings in place.
 
 ## .local/build
 

@@ -18,8 +18,7 @@ inline std::filesystem::path qnx_host_bindings_path(const std::filesystem::path 
 // Platform view over the shared binding document: on Windows the "windows" section, else the flat
 // document; the flat document elsewhere.
 Json qnx_host_binding_view(const std::filesystem::path &root, const Json &shared);
-// Creates local paths and pins from this checkout's build outputs; never replaces explicit
-// bindings.
+// Creates local paths and pins from this installation's tools; never replaces explicit bindings.
 Json ensure_qnx_host_bindings(const std::filesystem::path &root, bool offline = false);
 // Installs the QNX engine of this host: the published engine of its prebuilt pin in qnx-host.json,
 // or the engine built from its recipe while that pin is pending or when from_source is set. Each

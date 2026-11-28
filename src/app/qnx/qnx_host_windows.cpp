@@ -761,6 +761,12 @@ std::string qnx_host_unavailable(const std::filesystem::path &root) {
 
 Json ensure_qnx_host_bindings(const std::filesystem::path &root, bool offline) {
     const auto file = qnx_host_bindings_path(root);
+    auto lock_path = file;
+
+    lock_path += ".factory.lock";
+    ensure_private_directory(file.parent_path());
+    const auto lock = owner_lock(lock_path);
+    require(lock->held(), "factory binding already in preparation");
 
     if (std::filesystem::exists(file)) {
         const auto section = qnx_host_binding_view(root, read_qnx_host_binding_file(file).document);
@@ -794,7 +800,6 @@ Json ensure_qnx_host_bindings(const std::filesystem::path &root, bool offline) {
     }
 
     require(qnx_host_managed_windows_bindings(bindings), "prepared Windows host binding differs");
-    ensure_private_directory(file.parent_path());
     require(!std::filesystem::exists(file), "bindings appeared during preparation");
     write_private_json(file, Json{{"schema", 1}, {"windows", bindings}});
 
