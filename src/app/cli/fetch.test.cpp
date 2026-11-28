@@ -31,7 +31,6 @@ static void check(bool value, const char *message) {
     }
 }
 
-#ifdef __APPLE__
 static void number(std::string &data, unsigned at, std::uint64_t value, unsigned size = 4) {
     for (unsigned i = 0; i < size; ++i) {
         data.at(at + i) = static_cast<char>(value >> (8 * i));
@@ -136,7 +135,153 @@ static std::string contents(const std::filesystem::path &file) {
 
     return {(std::istreambuf_iterator<char>(input)), {}};
 }
-#endif
+
+static void flat_owner_payload(const std::filesystem::path &project) {
+    const auto root = project / ".local/build/tmp" / ("voyemu-flat-ota-" + random_token());
+
+    ensure_private_directory(root);
+    struct Cleanup {
+        const std::filesystem::path &path;
+
+        ~Cleanup() {
+            std::filesystem::remove_all(path);
+        }
+    } cleanup{root};
+    const auto system = filesystem_fixture(), vendor = filesystem_fixture(true);
+    const auto first = system.substr(1024, 3072), second = system.substr(4096);
+    const auto tgz = root / "owner.tgz", zip = root / "owner.zip";
+    archive_fixture(tgz,
+                    {{"otaPack/system_1.img", first},
+                     {"otaPack/system_2.img", second},
+                     {"otaPack/vendor_1.img", vendor},
+                     {"otaPack/role.img", "raw"}},
+                    false);
+    archive_fixture(zip, {{"update.tgz", contents(tgz)}}, true);
+    const auto pin = [](const std::string &member, const std::string &data, unsigned offset) {
+        return Json{{"member", member},
+                    {"bytes", data.size()},
+                    {"offset", offset},
+                    {"sha256", sha256_bytes(data)}};
+    };
+    const Json definition = {
+            {"schema", 1},
+            {"platform", "passion"},
+            {"android", {{"package", "system-images;android-30;default;arm64-v8a"}}},
+            {"original",
+             {{"own",
+               {{"file", "own.jar"},
+                {"bytes", 6u},
+                {"sha256", sha256_bytes("native")},
+                {"acquisition", {{"image", "system"}, {"path", "/system/own"}}}}},
+              {"LY_Multimedia",
+               {{"file", "LY_Multimedia.apk"},
+                {"bytes", 5u},
+                {"sha256", sha256_bytes("music")},
+                {"source", {{"package", "com.voyah.multimedia"}}},
+                {"acquisition",
+                 {{"image", "vendor"},
+                  {"path", "/vendor/app/LY_Multimedia/LY_Multimedia.apk"}}}}}}},
+            {"ownerUpdate",
+             {{"bytes", std::filesystem::file_size(zip)},
+              {"sha256", sha256_file(zip)},
+              {"inner",
+               {{"file", "update.tgz"},
+                {"bytes", std::filesystem::file_size(tgz)},
+                {"sha256", sha256_file(tgz)}}}}},
+            {"acquisition",
+             {{"format", "pinned-zip-tgz-raw-scatter"},
+              {"diff", false},
+              {"qnxOriginals", Json::array({"role.img"})},
+              {"system",
+               {{"bytes", system.size()},
+                {"sha256", sha256_bytes(system)},
+                {"segments", Json::array({pin("otaPack/system_1.img", first, 1024),
+                                          pin("otaPack/system_2.img", second, 4096)})}}},
+              {"vendor",
+               {{"bytes", vendor.size()},
+                {"sha256", sha256_bytes(vendor)},
+                {"segments", Json::array({pin("otaPack/vendor_1.img", vendor, 0)})}}}}}};
+    const Json qnx = {
+            {"schema", 1},
+            {"originals",
+             {{"role.img",
+               {{"file", "role.img"},
+                {"bytes", 3u},
+                {"sha256", sha256_bytes("raw")},
+                {"acquisition", {{"kind", "raw-tar-member"}, {"member", "otaPack/role.img"}}}}}}},
+            {"update",
+             {{"container", "zip-stored-tgz"},
+              {"sha256", sha256_file(zip)},
+              {"nested_member", "update.tgz"},
+              {"nested_sha256", sha256_file(tgz)}}}};
+    const auto flat = root / "flat-owner-update";
+    ensure_private_directory(flat);
+    const auto write_member = [&](const std::string &name, const std::string &bytes) {
+        std::ofstream output(flat / name, std::ios::binary | std::ios::trunc);
+        output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        output.close();
+        check(bool(output), "write flat owner fixture member");
+    };
+    write_member("system_1.img", first);
+    write_member("system_2.img", second);
+    write_member("vendor_1.img", vendor);
+    write_member("role.img", "raw");
+    write_member("manifest.json", "{}");
+
+    for (const auto *id : {"archive-owner", "flat-owner", "flat-reject"}) {
+        write_private_json(root / "profiles" / id / "profile.json", definition);
+        write_private_json(root / "profiles" / id / "profile-qnx.json", qnx);
+    }
+
+    const auto archived = import_owner_profile_inputs(root, "archive-owner", zip, 0);
+    const auto flat_destination = root / ".local/profiles/flat-owner";
+    const auto flat_result = import_owner_profile_inputs(root, "flat-owner", flat, 0);
+    check(flat_result.at("source_container") == "unpacked-tgz-payload" &&
+                  !flat_result.contains("owner_archive") &&
+                  flat_result.at("originals") == archived.at("originals") &&
+                  flat_result.at("qnx") == archived.at("qnx") &&
+                  contents(flat_destination / "originals/own.jar") == "native" &&
+                  contents(flat_destination / "originals/LY_Multimedia.apk") == "music" &&
+                  contents(flat_destination / "qnx/role.img") == "raw",
+          "flat owner payload verifies and publishes the same originals as the archive");
+    check(import_owner_profile_inputs(root, "flat-owner", flat, 0).at("cached") == true,
+          "flat import reuses its verified receipt");
+    const auto owner_pin = sha256_file(flat_destination / "owner-inputs.json");
+    Json ordinary = {{"originals",
+                      verify_original_inputs(root, "flat-owner", original_input_plan(definition))},
+                     {"qnx", flat_result.at("qnx")}};
+    fetch_detail::bind_owner_inputs(root, "flat-owner", definition, flat_result, ordinary);
+    check(ordinary.at("owner_inputs_sha256") == owner_pin,
+          "ordinary fetch binds the flat owner receipt to the shared originals");
+    const auto reject = [&](const char *id, std::string_view expected_code) {
+        bool denied = false;
+        try {
+            import_owner_profile_inputs(root, id, flat, 0);
+        } catch (const std::exception &error) {
+            denied = std::string_view(error.what()).starts_with(expected_code);
+        }
+
+        check(denied, "missing or corrupted flat member must fail verification");
+    };
+    const auto rejected = root / ".local/profiles/flat-reject";
+
+    for (const auto &[name, data] :
+         std::array{std::pair{"role.img", std::string("raw")}, std::pair{"system_2.img", second}}) {
+        write_member(name, std::string(data.size(), 'x'));
+        reject("flat-reject", "FETCH_PIN:");
+        check(!std::filesystem::exists(rejected), "corrupt payload leaves no published inputs");
+        std::filesystem::remove(flat / name);
+        reject("flat-reject", "FETCH_PATH:");
+        check(!std::filesystem::exists(rejected), "incomplete payload leaves no published inputs");
+        write_member(name, data);
+    }
+
+    write_member("vendor_1.img", std::string(vendor.size(), 'x'));
+    reject("flat-owner", "FETCH_PIN:");
+    check(sha256_file(flat_destination / "owner-inputs.json") == owner_pin,
+          "cached flat import rechecks the source and preserves the retained receipt on failure");
+}
+
 #ifdef __APPLE__
 static void owner_fetch_sequence(const std::filesystem::path &project) {
     const auto root = std::filesystem::canonical(std::filesystem::path(__FILE__))
@@ -905,6 +1050,12 @@ int main(int argc, char **argv) {
             return 0;
         }
 #endif
+
+        if (argc == 3 && std::string_view(argv[1]) == "--flat-owner-payload") {
+            flat_owner_payload(std::filesystem::canonical(argv[2]));
+
+            return 0;
+        }
 
         if (argc == 5 && std::string_view(argv[1]) == "--import-update") {
             std::cout << import_owner_profile_inputs(std::filesystem::canonical(argv[2]), argv[3],

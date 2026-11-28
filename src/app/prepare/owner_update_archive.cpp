@@ -41,6 +41,14 @@ void name(const std::string &value) {
     }
 }
 
+std::string payload_basename(const std::string &member) {
+    name(member);
+    const std::filesystem::path path(member);
+    need(path.parent_path() == "otaPack", "a direct otaPack member is required");
+
+    return path.filename().string();
+}
+
 void ordinary(const std::filesystem::path &path) {
     ordinary_path(path, need, PathForm::CanonicalAncestors, "absolute normalized path required",
                   "aliased path rejected");
@@ -454,19 +462,45 @@ void extract(const std::filesystem::path &source, const std::vector<Member> &mem
 }
 } // namespace
 
+Json owner_update_payload_pins(const Json &acquisition, const Json &originals) {
+    Json pins = Json::object();
+    auto add = [&](const std::string &member, const Json &pin) {
+        const auto file = payload_basename(member);
+        need(!pins.contains(file), "duplicate unpacked member name");
+        pins[file] = {{"bytes", pin.at("bytes")}, {"sha256", pin.at("sha256")}};
+    };
+
+    for (const auto *partition : {"system", "vendor"}) {
+        if (acquisition.contains(partition)) {
+            for (const auto &part : acquisition.at(partition).at("segments")) {
+                add(part.at("member").get<std::string>(), part);
+            }
+        }
+    }
+
+    for (const auto &image : originals) {
+        add(image.at("acquisition").at("member").get<std::string>(), image);
+    }
+
+    return pins;
+}
+
 static Json import_selected(const std::filesystem::path &file, const Json &owner,
                             const Json &system, const Json &originals,
                             const std::filesystem::path &output, std::uint64_t reserve,
-                            bool system_only, const std::function<void(std::uint64_t)> &advance) {
+                            bool system_only, const std::function<void(std::uint64_t)> &advance,
+                            PinnedUpdateSource *payload) {
     ordinary(file);
     ordinary(output);
-    need(std::filesystem::is_regular_file(file) && std::filesystem::hard_link_count(file) == 1,
+    need(payload ? payload->unpacked()
+                 : std::filesystem::is_regular_file(file) &&
+                           std::filesystem::hard_link_count(file) == 1,
          "ordinary owner archive required");
     need(!std::filesystem::exists(output) && std::filesystem::is_directory(output.parent_path()),
          "fresh output required");
-    const auto source_identity = cache_file_identity(file);
+    const auto source_identity = payload ? Json() : cache_file_identity(file);
     const auto &inner = owner.at("inner");
-    const bool direct = file.filename() == inner.at("file").get<std::string>();
+    const bool direct = !payload && file.filename() == inner.at("file").get<std::string>();
     const auto &source = direct ? inner : owner;
     const auto archive_sha = source.at("sha256").get<std::string>();
     const auto archive_bytes = source.at("bytes").get<std::uint64_t>();
@@ -477,9 +511,13 @@ static Json import_selected(const std::filesystem::path &file, const Json &owner
     need(sha256_text(archive_sha) && sha256_text(inner_sha) && archive_bytes > 0 &&
                  archive_bytes <= bound && inner_bytes > 0 && inner_bytes <= bound,
          "exact archive pins/bounds required");
-    need(std::filesystem::file_size(file) == archive_bytes &&
-                 pinned_file_sha256(file) == archive_sha,
-         "owner archive pin differs");
+
+    if (!payload) {
+        need(std::filesystem::file_size(file) == archive_bytes &&
+                     pinned_file_sha256(file) == archive_sha,
+             "owner archive pin differs");
+    }
+
     const auto bytes = system.at("bytes").get<std::uint64_t>();
     const auto system_sha = system.at("sha256").get<std::string>();
     need(bytes > 0 && bytes <= (8ULL << 30) && sha256_text(system_sha) &&
@@ -506,6 +544,8 @@ static Json import_selected(const std::filesystem::path &file, const Json &owner
         total += size;
     }
 
+    const auto scatter_bytes = total;
+
     need(originals.is_object() && (system_only ? originals.empty() : !originals.empty()) &&
                  originals.size() <= 16,
          "bounded QNX raw roles required");
@@ -526,10 +566,10 @@ static Json import_selected(const std::filesystem::path &file, const Json &owner
         total += size;
     }
 
-    need(members.size() <= 64 &&
-                 reserve <= UINT64_MAX - (direct ? 0 : inner_bytes) - 2 * total - bytes,
-         "disk bound overflow");
-    space(output.parent_path(), reserve + (direct ? 0 : inner_bytes) + 2 * total + bytes);
+    const auto nested_bytes = direct || payload ? 0 : inner_bytes;
+    const auto staged_bytes = bytes + (payload ? total - scatter_bytes : nested_bytes + 2 * total);
+    need(members.size() <= 64 && reserve <= UINT64_MAX - staged_bytes, "disk bound overflow");
+    space(output.parent_path(), reserve + staged_bytes);
     need(std::filesystem::create_directory(output), "exclusive output create failed");
     ensure_private_directory(output);
     const auto identity = directory_identity(output);
@@ -552,16 +592,11 @@ static Json import_selected(const std::filesystem::path &file, const Json &owner
             }
         }
     } cleanup{output, identity, published};
-    const auto stage = output / ".stage";
-    ensure_private_directory(stage);
     ensure_private_directory(output / "qnx");
     // The nested archive, its members and the assembled segments pass in turn; their bytes advance
     // in proportion to the extent of system.img.
-    std::uint64_t passed = (direct ? 0 : inner_bytes) + total, processed = 0, shown = 0;
-
-    for (std::size_t i = 0; i < offsets.size(); ++i) {
-        passed += members[i].bytes;
-    }
+    const std::uint64_t passed = nested_bytes + total + (payload ? 0 : scatter_bytes);
+    std::uint64_t processed = 0, shown = 0;
 
     const std::function<void(std::uint64_t)> step = [&](std::uint64_t count) {
         processed += count;
@@ -577,61 +612,98 @@ static Json import_selected(const std::filesystem::path &file, const Json &owner
             shown = reached;
         }
     };
-    const Member nested_member{inner_name, inner_sha, inner_bytes,
-                               direct ? file : stage / "update.tgz"};
-
-    if (!direct) {
-        extract_pinned_zip_members(file, archive_sha, {{inner_name, 0, inner_bytes}},
-                                   nested_member.file, inner_bytes, reserve, {}, step);
-    }
-
-    exact(nested_member);
-
-    for (std::size_t i = 0; i < members.size(); ++i) {
-        members[i].file = stage / ("member-" + std::to_string(i));
-    }
-
-    extract(nested_member.file, members, stage, reserve, step);
     const auto image = output / "system.img";
-    std::ofstream assembled(image, std::ios::binary);
-    need(bool(assembled), "scatter output open failed");
-    assembled.seekp(static_cast<std::streamoff>(bytes - 1));
-    assembled.put('\0');
-    need(bool(assembled), "scatter extent create failed");
 
-    for (std::size_t i = 0; i < offsets.size(); ++i) {
-        std::ifstream input(members[i].file, std::ios::binary);
-        assembled.seekp(static_cast<std::streamoff>(offsets[i]));
-        copy(input, assembled, members[i].bytes, stage, reserve, step);
+    if (payload) {
+        std::vector<ZipExtraction> segments;
+
+        for (std::size_t i = 0; i < offsets.size(); ++i) {
+            segments.push_back({payload_basename(members[i].name), offsets[i], members[i].bytes});
+        }
+
+        payload->extract_members(segments, image, bytes, reserve, {}, step);
+        std::vector<ZipTreeEntry> raw;
+        std::size_t index = offsets.size();
+
+        for (auto it = originals.begin(); it != originals.end(); ++it, ++index) {
+            const auto &member = members[index];
+            raw.push_back({payload_basename(member.name), output / "qnx" / it.key(), member.bytes});
+        }
+
+        payload->extract_tree(raw, reserve);
+        step(total - scatter_bytes);
+    } else {
+        const auto stage = output / ".stage";
+        ensure_private_directory(stage);
+        const Member nested_member{inner_name, inner_sha, inner_bytes,
+                                   direct ? file : stage / "update.tgz"};
+
+        if (!direct) {
+            extract_pinned_zip_members(file, archive_sha, {{inner_name, 0, inner_bytes}},
+                                       nested_member.file, inner_bytes, reserve, {}, step);
+        }
+
+        exact(nested_member);
+
+        for (std::size_t i = 0; i < members.size(); ++i) {
+            members[i].file = stage / ("member-" + std::to_string(i));
+        }
+
+        extract(nested_member.file, members, stage, reserve, step);
+        std::ofstream assembled(image, std::ios::binary);
+        need(bool(assembled), "scatter output open failed");
+        assembled.seekp(static_cast<std::streamoff>(bytes - 1));
+        assembled.put('\0');
+        need(bool(assembled), "scatter extent create failed");
+
+        for (std::size_t i = 0; i < offsets.size(); ++i) {
+            std::ifstream input(members[i].file, std::ios::binary);
+            assembled.seekp(static_cast<std::streamoff>(offsets[i]));
+            copy(input, assembled, members[i].bytes, stage, reserve, step);
+        }
+
+        assembled.close();
     }
 
-    assembled.close();
     exact({"system.img", system_sha, bytes, image});
     std::size_t index = offsets.size();
     Json raw = Json::object();
 
     for (auto it = originals.begin(); it != originals.end(); ++it, ++index) {
         const auto target = output / "qnx" / it.key();
-        std::filesystem::rename(members[index].file, target);
+
+        if (!payload) {
+            std::filesystem::rename(members[index].file, target);
+        }
+
         exact({members[index].name, members[index].sha, members[index].bytes, target});
         raw[it.key()] = {{"file", (std::filesystem::path("qnx") / it.key()).generic_string()},
                          {"bytes", members[index].bytes},
                          {"sha256", members[index].sha}};
     }
 
-    need(cache_file_identity(file) == source_identity && pinned_file_sha256(file) == archive_sha,
-         "owner archive changed");
-    std::filesystem::remove_all(stage);
-    Json receipt = {
-            {"schema", 1},
-            {"kind", direct ? "native-owner-tgz-raw-scatter" : "native-owner-zip-tgz-raw-scatter"},
-            {"archive_sha256", archive_sha},
-            {"inner_sha256", inner_sha},
-            {"system", {{"file", "system.img"}, {"bytes", bytes}, {"sha256", system_sha}}},
-            {"qnx", raw},
-            {"native", true},
-            {"guest_started", false},
-            {"vehicle_modified", false}};
+    Json receipt = {{"schema", 1},
+                    {"system", {{"file", "system.img"}, {"bytes", bytes}, {"sha256", system_sha}}},
+                    {"qnx", raw},
+                    {"native", true},
+                    {"guest_started", false},
+                    {"vehicle_modified", false}};
+
+    if (payload) {
+        payload->unchanged();
+        receipt["kind"] = "native-owner-unpacked-tgz-raw-scatter";
+        receipt["member_pins_sha256"] = payload->provenance().at("member_pins_sha256");
+    } else {
+        need(cache_file_identity(file) == source_identity &&
+                     pinned_file_sha256(file) == archive_sha,
+             "owner archive changed");
+        std::filesystem::remove_all(output / ".stage");
+        receipt["kind"] = direct ? "native-owner-tgz-raw-scatter"
+                                 : "native-owner-zip-tgz-raw-scatter";
+        receipt["archive_sha256"] = archive_sha;
+        receipt["inner_sha256"] = inner_sha;
+    }
+
     write_private_json(output / "receipt.json", receipt);
     published = true;
 
@@ -641,15 +713,19 @@ static Json import_selected(const std::filesystem::path &file, const Json &owner
 Json import_owner_update_archive(const std::filesystem::path &file, const Json &owner,
                                  const Json &system, const Json &originals,
                                  const std::filesystem::path &output, std::uint64_t reserve,
-                                 const std::function<void(std::uint64_t)> &advance) {
-    return import_selected(file, owner, system, originals, output, reserve, false, advance);
+                                 const std::function<void(std::uint64_t)> &advance,
+                                 PinnedUpdateSource *payload) {
+    return import_selected(file, owner, system, originals, output, reserve, false, advance,
+                           payload);
 }
 
 Json import_owner_update_system(const std::filesystem::path &file, const Json &owner,
                                 const Json &system, const std::filesystem::path &output,
                                 std::uint64_t reserve,
-                                const std::function<void(std::uint64_t)> &advance) {
-    return import_selected(file, owner, system, Json::object(), output, reserve, true, advance);
+                                const std::function<void(std::uint64_t)> &advance,
+                                PinnedUpdateSource *payload) {
+    return import_selected(file, owner, system, Json::object(), output, reserve, true, advance,
+                           payload);
 }
 
 Json owner_update_directory_identity(const std::filesystem::path &path) {

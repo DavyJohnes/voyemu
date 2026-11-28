@@ -27,6 +27,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -659,8 +660,22 @@ Json fetch_nxp_update(const std::filesystem::path &root, std::string_view profil
     return receipt;
 }
 
-bool owner_archive_matches(const Json &receipt, const Json &owner) {
+constexpr char owner_payload_container[] = "unpacked-tgz-payload";
+
+std::string owner_payload_pins_sha(const Json &definition, const Json &qnx) {
+    return sha256_bytes(
+            owner_update_payload_pins(definition.at("acquisition"), qnx.at("originals")).dump());
+}
+
+bool owner_source_matches(const Json &receipt, const Json &definition, const Json &qnx) {
     const auto container = receipt.value("source_container", std::string("zip"));
+
+    if (container == owner_payload_container) {
+        return !receipt.contains("owner_archive") &&
+               receipt.at("member_pins_sha256") == owner_payload_pins_sha(definition, qnx);
+    }
+
+    const auto &owner = definition.at("ownerUpdate");
     const auto &pin = container == "inner-tgz" ? owner.at("inner") : owner;
 
     return (container == "zip" || container == "inner-tgz") &&
@@ -698,15 +713,27 @@ Json fetch_update(const std::filesystem::path &root, std::string_view profile,
         throw VoyemuError("FETCH_UPDATE", "exact shared Android/QNX owner recipe required");
     }
 
-    const bool direct = archive.filename() == owner.at("inner").at("file").get<std::string>();
+    ordinary_ancestors(archive);
+    const bool flat = std::filesystem::is_directory(archive);
+    const bool direct = !flat &&
+                        archive.filename() == owner.at("inner").at("file").get<std::string>();
     const auto &source_pin = direct ? owner.at("inner") : owner;
     const auto archive_sha = pinned_sha(source_pin.at("sha256"));
+    std::optional<PinnedUpdateSource> directory;
+    Json archive_identity, payload_proof;
 
-    ordinary_ancestors(archive);
-    verify_owner_archive(root, profile, archive, source_pin.at("bytes").get<std::uint64_t>(),
-                         archive_sha, true, "FETCH_FILE", "FETCH_SHA");
+    if (flat) {
+        directory.emplace(archive, archive_sha,
+                          owner_update_payload_pins(acquisition, qnx.at("originals")));
+        payload_proof = directory->provenance();
+        payload_proof["source_container"] = owner_payload_container;
+    } else {
+        verify_owner_archive(root, profile, archive, source_pin.at("bytes").get<std::uint64_t>(),
+                             archive_sha, true, "FETCH_FILE", "FETCH_SHA");
+        archive_identity = cache_file_identity(archive);
+    }
 
-    const auto archive_identity = cache_file_identity(archive);
+    auto *const payload = directory ? &*directory : nullptr;
     const auto inputs = original_input_plan(definition);
 
     if (inputs.empty() || inputs.size() > 256) {
@@ -763,10 +790,14 @@ Json fetch_update(const std::filesystem::path &root, std::string_view profile,
             verify_directory();
         }
 
+        if (payload) {
+            payload->verify();
+        }
+
         if (cache_file_identity(profile_file) != profile_identity ||
             cache_file_identity(qnx_file) != qnx_identity ||
-            cache_file_identity(archive) != archive_identity ||
-            pinned_file_sha256(archive) != archive_sha) {
+            (!payload && (cache_file_identity(archive) != archive_identity ||
+                          pinned_file_sha256(archive) != archive_sha))) {
             throw VoyemuError("FETCH_UPDATE", "acquisition source changed");
         }
     };
@@ -778,8 +809,9 @@ Json fetch_update(const std::filesystem::path &root, std::string_view profile,
         if (receipt.at("schema") != 1 || receipt.at("profile") != profile ||
             receipt.at("source") != "owner-update" ||
             receipt.at("acquisition_sha256") != expected_sha ||
-            !owner_archive_matches(receipt, owner) || receipt.at("native") != true ||
-            receipt.at("frame_verified") != false || receipt.at("preparation_ready") != false) {
+            !owner_source_matches(receipt, expected_definition, qnx) ||
+            receipt.at("native") != true || receipt.at("frame_verified") != false ||
+            receipt.at("preparation_ready") != false) {
             throw VoyemuError("FETCH_UPDATE", "retained acquisition receipt differs");
         }
 
@@ -876,6 +908,10 @@ Json fetch_update(const std::filesystem::path &root, std::string_view profile,
             auto result = verify(destination, definition, acquisition_sha);
             unchanged();
             result["cached"] = true;
+
+            if (payload) {
+                result["unpacked_update"] = payload_proof;
+            }
 
             return result;
         }
@@ -1029,9 +1065,11 @@ Json fetch_update(const std::filesystem::path &root, std::string_view profile,
         const auto meter = unpacking(vendor ? "vendor" : "system",
                                      image.at("bytes").get<std::uint64_t>());
         const auto import_receipt = import_owner_update_system(
-                archive, owner, image, imported, reserve, [&meter](std::uint64_t block) {
+                archive, owner, image, imported, reserve,
+                [&meter](std::uint64_t block) {
                     meter->advance(block);
-                });
+                },
+                payload);
         const auto extra_receipt =
                 extract_pinned_ext4_files(imported / "system.img", pinned_sha(image.at("sha256")),
                                           extra_paths, extracted, reserve, vendor ? "vendor" : "");
@@ -1082,6 +1120,11 @@ Json fetch_update(const std::filesystem::path &root, std::string_view profile,
 
         auto result = before;
         result["acquisition_sha256"] = acquisition_sha;
+
+        if (result.value("source_container", std::string{}) == owner_payload_container) {
+            result["member_pins_sha256"] = owner_payload_pins_sha(definition, qnx);
+        }
+
         result.erase("profile_sha256");
         result.erase("qnx_profile_sha256");
         result["originals"]["files"] = Json::array();
@@ -1276,6 +1319,10 @@ Json fetch_update(const std::filesystem::path &root, std::string_view profile,
             targets_unchanged();
             result["extended"] = true;
 
+            if (payload) {
+                result["unpacked_update"] = payload_proof;
+            }
+
             return result;
         } catch (...) {
             const auto failure = std::current_exception();
@@ -1373,7 +1420,7 @@ Json fetch_update(const std::filesystem::path &root, std::string_view profile,
     };
     const auto imported_receipt =
             import_owner_update_archive(archive, owner, acquisition.at("system"),
-                                        qnx.at("originals"), imported, reserve, advance);
+                                        qnx.at("originals"), imported, reserve, advance, payload);
     extract_pinned_ext4_files(imported / "system.img",
                               pinned_sha(acquisition.at("system").at("sha256")), paths, extracted,
                               reserve);
@@ -1419,7 +1466,7 @@ Json fetch_update(const std::filesystem::path &root, std::string_view profile,
         const auto imported_vendor = stage / "vendor-archive";
         meter = unpacking("vendor", acquisition.at("vendor").at("bytes").get<std::uint64_t>());
         import_owner_update_system(archive, owner, acquisition.at("vendor"), imported_vendor,
-                                   reserve, advance);
+                                   reserve, advance, payload);
         const auto vendor_image = imported_vendor / "system.img";
         const auto vendor_pin = pinned_sha(acquisition.at("vendor").at("sha256"));
         auto vendor_receipt = extract_pinned_ext4_files(
@@ -1477,22 +1524,27 @@ Json fetch_update(const std::filesystem::path &root, std::string_view profile,
 
     std::filesystem::rename(imported / "receipt.json", pending / "owner-update.json");
     std::filesystem::rename(extracted / "receipt.json", pending / "ext4-extraction.json");
-    const Json result = {
-            {"schema", 1},
-            {"profile", profile},
-            {"source", "owner-update"},
-            {"acquisition_sha256", acquisition_sha},
-            {"owner_archive", {{"sha256", archive_sha}, {"bytes", source_pin.at("bytes")}}},
-            {"source_container", direct ? "inner-tgz" : "zip"},
-            {"originals", {{"files", original_files}, {"verified", true}}},
-            {"qnx", {{"files", raw_files}, {"verified", true}}},
-            {"owner_update_receipt_sha256", sha256_file(pending / "owner-update.json")},
-            {"ext4_receipt_sha256", sha256_file(pending / "ext4-extraction.json")},
-            {"native", true},
-            {"frame_verified", false},
-            {"guest_started", false},
-            {"vehicle_modified", false},
-            {"preparation_ready", false}};
+    Json result = {{"schema", 1},
+                   {"profile", profile},
+                   {"source", "owner-update"},
+                   {"acquisition_sha256", acquisition_sha},
+                   {"originals", {{"files", original_files}, {"verified", true}}},
+                   {"qnx", {{"files", raw_files}, {"verified", true}}},
+                   {"owner_update_receipt_sha256", sha256_file(pending / "owner-update.json")},
+                   {"ext4_receipt_sha256", sha256_file(pending / "ext4-extraction.json")},
+                   {"native", true},
+                   {"frame_verified", false},
+                   {"guest_started", false},
+                   {"vehicle_modified", false},
+                   {"preparation_ready", false}};
+
+    if (payload) {
+        result.update(payload_proof);
+    } else {
+        result["source_container"] = direct ? "inner-tgz" : "zip";
+        result["owner_archive"] = {{"sha256", archive_sha}, {"bytes", source_pin.at("bytes")}};
+    }
+
     write_private_json(pending / "owner-inputs.json", result);
     verify(pending, definition, acquisition_sha);
     unchanged();
@@ -1550,7 +1602,7 @@ void bind_owner_inputs(const std::filesystem::path &root, std::string_view profi
             owner.at("source") != "owner-update" || owner.at("native") != true ||
             owner.at("frame_verified") != false || owner.at("preparation_ready") != false ||
             owner.at("acquisition_sha256") != acquisition_identity(definition, config) ||
-            !owner_archive_matches(owner, definition.at("ownerUpdate")) ||
+            !owner_source_matches(owner, definition, config) ||
             sha256_bytes(owner.at("originals").at("files").dump()) !=
                     result.at("originals").at("inputs_sha256").get<std::string>() ||
             owner.at("qnx").at("files") != result.at("qnx").at("files")) {
@@ -1742,6 +1794,12 @@ Json import_owner_profile_inputs(const std::filesystem::path &root, std::string_
 
     if (std::filesystem::path(name).filename() != name) {
         throw VoyemuError("FETCH_PATH", "owner TGZ must be a top-level update member");
+    }
+
+    const auto inner_status = std::filesystem::symlink_status(update / name);
+
+    if (inner_status.type() == std::filesystem::file_type::not_found) {
+        return fetch_update(root, profile, update, reserve);
     }
 
     const auto bytes = inner.at("bytes").get<std::uint64_t>();

@@ -40,21 +40,21 @@ The records of each command, including those of the cold boot check, go to its [
 | --- | --- |
 | `fetch PROFILE` | Verifies the inputs already retained for the profile |
 | `fetch PROFILE --source=FILE` | Imports a pinned firmware archive from a local path |
-| `fetch PROFILE --source=DIR` | Imports pinned members from an unpacked firmware ZIP |
+| `fetch PROFILE --source=DIR` | Imports pinned files from an unpacked firmware update |
 | `fetch PROFILE --source=adb --serial SERIAL` | Reads the Android files declared in `original` of `profile.json` from a physical vehicle over authorized ADB; a profile with `status` `incomplete` reads them by `capture.json` |
 
 The archive and the files are checked against the sizes and SHA-256 in the profile before anything is published. Each [profile page](../profiles/index.md) names its input route and OEM file names. The launcher imports an archive itself, and an import from a vehicle uses the pinned SDK `adb`; the capture of an incomplete profile runs on the Java tools that `deps` installs.
 
-Pass the directory that contains the ZIP's top-level entries. Keep the exact names and subdirectories from the archive. The path can be on a mounted filesystem, such as a readable SSHFS mount. Voyemu reads the recipe's exact members and verifies the size and SHA-256 of each before retaining any originals. Extra files are ignored and links in selected paths are rejected. With `--source=FILE`, Voyemu still verifies the size and SHA-256 of the whole ZIP.
+Pass the directory with the layout below and keep the exact names of its files and subdirectories. The path can be on a mounted filesystem, such as a readable SSHFS mount. Voyemu reads the recipe's exact members and verifies the size and SHA-256 of each before retaining any originals. Extra files are ignored and links in selected paths are rejected. With `--source=FILE`, Voyemu verifies the size and SHA-256 of the whole archive.
 
 | Firmware input | Files expected under DIR |
 | --- | --- |
 | Free 6.0.3, 6.11.1 and 7.3.1 | The pinned patch fragments and raw images at their original paths under `android/` and `qnx/` |
 | Free NXP | The pinned `system_raw.img0`, `system_raw.img1`, `resource.img` and `vendor_raw.img` under `factory_image/` |
 | Free RC1 | The pinned `system.img`, `vendor.img` and, where declared, `vbmeta.img` from the snapshot |
-| Passion | The pinned inner TGZ at the top level of the extracted ZIP |
+| Passion | The pinned inner TGZ at the top level of the extracted ZIP, or the `otaPack` directory extracted from that TGZ |
 
-Allow space for intermediate images on the Voyemu volume. A Passion import also stages the inner TGZ there.
+Allow space for intermediate images on the Voyemu volume. When the directory supplies the inner TGZ, Voyemu also stages that archive. With an extracted `otaPack`, the receipt records the digest of the verified member pins. Verification of the ZIP or TGZ itself requires the corresponding archive file.
 
 For a profile with build targets, `fetch` imports the shared OEM inputs once. `deps PROFILE` uses the default target of the current host, and `build` ensures the dependencies of its selected target.
 
