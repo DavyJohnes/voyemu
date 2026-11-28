@@ -56,7 +56,7 @@ Java tests run on the pinned JDK of the host; `VOYEMU_JDK` selects another JDK h
 
 ## Tests that need inputs
 
-Some legacy tests that need OEM inputs, a real ANGLE build or other pinned inputs exit with code `77` when those inputs are absent, and CTest reports them as skipped. Strict phone, native handoff and Free 7.3.1 Settings runners instead fail on missing prerequisites; selection by label does not change their behavior. Legacy CMake test scripts that skip exit with `cmake_language(EXIT 77)`. A skipped test is not a pass: the report of a check run names every skip and its reason. Host tests do not replace acceptance of a guest scenario on a running machine.
+Some legacy tests that need OEM inputs, a real ANGLE build or other pinned inputs exit with code `77` when those inputs are absent, and CTest reports them as skipped. Strict phone, native handoff and Free 7.3.1 Settings runners instead fail on missing prerequisites; selection by label does not change their behavior. Legacy CMake test scripts that skip exit with `cmake_language(EXIT 77)`. A skipped test is not a pass: the report of a check run names every skip and its reason. For grouped `prepare_java_oem_*` suites, run `ctest --verbose -R '^prepare_java_oem_'` to see individual case outcomes. A group reports a pass if at least one case passed and no case failed, even when some cases skipped. Record those cases and the missing inputs from the verbose output in the verification report. Host tests do not replace acceptance of a guest scenario on a running machine.
 
 ## Temporary files
 

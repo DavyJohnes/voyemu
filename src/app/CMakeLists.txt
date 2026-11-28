@@ -98,7 +98,8 @@ function(voyemu_test_source name output)
 endfunction()
 # The only test registration: voyemu_add_test(<name> LABELS <label>... TIMEOUT <seconds> [RUN_SERIAL]
 # COMMAND <command>...). Labels: host needs only the build tree and the pinned build tools, deps needs
-# toolchains installed by deps, oem needs imported OEM inputs. Exit code 77 reports absent inputs as skipped.
+# toolchains installed by deps, oem needs imported OEM inputs. The source-fixture label selects
+# public dependency fixtures. CTest records exit code 77 as a skip.
 function(voyemu_add_test name)
     cmake_parse_arguments(PARSE_ARGV 1 arg "RUN_SERIAL" "TIMEOUT" "LABELS;COMMAND")
     if(NOT arg_LABELS OR NOT arg_TIMEOUT OR NOT arg_COMMAND OR arg_UNPARSED_ARGUMENTS)
@@ -630,6 +631,7 @@ if(BUILD_TESTING)
     voyemu_add_test(view_observation_java LABELS host TIMEOUT 120 COMMAND ${CMAKE_COMMAND} -DUNIT=view-observation -P "${CMAKE_CURRENT_SOURCE_DIR}/../prepare/test/java/guest-units/run.cmake")
     voyemu_add_test(passion_mcu_java LABELS host TIMEOUT 120 COMMAND ${CMAKE_COMMAND} -DUNIT=passion-mcu -P "${CMAKE_CURRENT_SOURCE_DIR}/../prepare/test/java/guest-units/run.cmake")
     voyemu_add_test(source_files LABELS host TIMEOUT 15 COMMAND ${CMAKE_COMMAND} "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/source-files-test" -P "${CMAKE_CURRENT_SOURCE_DIR}/source_files.test.cmake")
+    voyemu_add_test(ci_test_result LABELS host TIMEOUT 30 COMMAND ${CMAKE_COMMAND} "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/ci-test-result" -P "${voyemu_project_root}/src/dev/ci/test-result.test.cmake")
     # The documentation checker runs on synthetic trees; lint runs it on docs/.
     voyemu_add_test(check_docs LABELS host TIMEOUT 120 COMMAND "${voyemu_jdk}/bin/java" "${voyemu_project_root}/src/dev/checks/test/CheckDocsTest.java" "${voyemu_project_root}/src/dev/checks/CheckDocs.java" "${voyemu_project_root}/.local/build/tmp/check-docs")
     # The profile id checker runs on synthetic trees; lint runs it on src/ and .github/.

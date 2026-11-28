@@ -51,7 +51,7 @@ jobs:
             - run: cmake --build .local/build/source-fixtures --target native_component_test --parallel 1
             # Suites labeled source-fixture need only public pinned tools; OEM inputs stay explicitly excluded.
             - run: ctest --test-dir .local/build/source-fixtures --label-regex '^source-fixture$' --label-exclude '^oem$' --no-tests=error --output-on-failure --parallel 1 --output-junit source-fixtures.xml
-            - run: cmake -DRESULT="$PWD/.local/build/source-fixtures/source-fixtures.xml" -P src/dev/ci/source-fixtures-result.cmake
+            - run: cmake -DRESULT="$PWD/.local/build/source-fixtures/source-fixtures.xml" -P src/dev/ci/test-result.cmake
 
     lint:
         name: Lint (Linux x64, Zig)
@@ -95,7 +95,9 @@ jobs:
                   echo "$(jq -er .optionalTools.linuxBuild.ksh.sha256 "$pins")  $prefix/ksh.deb" | sha256sum --check
                   dpkg-deb --extract "$prefix/ksh.deb" "$prefix"
                   echo "VOYEMU_TEST_KSH=$prefix/bin/ksh93" >> "$GITHUB_ENV"
-            - run: ctest --test-dir .local/build/linux --label-exclude 'oem|deps' --output-on-failure --parallel 2
+            - run: |
+                  ctest --test-dir .local/build/linux --label-exclude 'oem|deps' --output-on-failure --parallel 2 --no-tests=error --output-junit host-tests.xml
+                  cmake -DHOST=linux-x64 "-DRESULT=$PWD/.local/build/linux/host-tests.xml" -P src/dev/ci/test-result.cmake
 
     tidy-check-windows:
         if: ${{ !inputs.macos_only }}
@@ -135,7 +137,9 @@ jobs:
             - run: ./.local/build/native-host/voyemu --help
             - run: codesign --verify --strict ./.local/build/native-host/voyemu
             - run: ls -l .local/build/native-host/voyemu && size -m .local/build/native-host/voyemu
-            - run: ctest --test-dir .local/build/native-host --label-exclude 'oem|deps' --output-on-failure --parallel 1
+            - run: |
+                  ctest --test-dir .local/build/native-host --label-exclude 'oem|deps' --output-on-failure --parallel 1 --no-tests=error --output-junit host-tests.xml
+                  cmake -DHOST=macos-arm64 "-DRESULT=$PWD/.local/build/native-host/host-tests.xml" -P src/dev/ci/test-result.cmake
 
     windows-cross:
         if: ${{ !inputs.macos_only }}
@@ -210,7 +214,10 @@ jobs:
             # Host-only checks exclude dependency and OEM suites; missing inputs remain failures in strict suites.
             - name: Run native Windows host tests
               id: host-tests
-              run: ctest --test-dir .local/build/windows-native --label-exclude 'oem|deps' --output-on-failure --parallel 1
+              run: |
+                  ctest --test-dir .local/build/windows-native --label-exclude 'oem|deps' --output-on-failure --parallel 1 --no-tests=error --output-junit host-tests.xml
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                  cmake -DHOST=windows-x64 "-DRESULT=$PWD/.local/build/windows-native/host-tests.xml" -P src/dev/ci/test-result.cmake
             # Failed CLI fixtures retain supervisor logs and state; passing fixtures remove their roots.
             - name: Upload retained native fixture diagnostics
               if: failure() && steps.host-tests.outcome == 'failure'
