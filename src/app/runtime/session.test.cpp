@@ -1254,6 +1254,72 @@ struct SessionPersistenceFixture {
         std::filesystem::remove_all(root);
     }
 
+    static void android_startup_defers_port_release_probe() {
+        const auto root = std::filesystem::canonical(std::filesystem::temp_directory_path()) /
+                          ("session-startup-port-probe-" + random_token());
+        const auto id = random_token();
+        const auto directory = root / ".local/machines/test-profile/sessions" / id;
+        bool startup_probed, release_probed;
+
+        {
+            const os::SocketLibrary network;
+            assert(!network.error());
+            const auto listener = os::open_stream_socket(AF_INET);
+            assert(listener != os::no_socket && os::make_private_socket(listener));
+            const os::SocketCloser listener_cleanup{listener};
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            os::SocketLength length = sizeof address;
+            assert(os::bind_socket(listener, reinterpret_cast<sockaddr *>(&address), length) &&
+                   os::listen_socket(listener, 2) &&
+                   os::socket_name(listener, reinterpret_cast<sockaddr *>(&address), &length));
+
+            Session session(directory, id);
+            ProcessSpec child;
+            child.executable = "/bin/sleep";
+            child.arguments = {"30"};
+            child.output = directory / "android.log";
+            session.android_ = ChildProcess::launch(child);
+            session.android_spec_ = {{"port", ntohs(address.sin_port)}};
+            session.android_powered_ = true;
+            // Keep the SDK's startup work pending while isolating the shutdown listener check.
+            session.next_android_ = std::chrono::steady_clock::time_point::max();
+            const auto probed = [&] {
+                const auto ready = os::poll_socket(listener, false, 250);
+                assert(ready >= 0);
+
+                if (ready == 0) {
+                    return false;
+                }
+
+                const auto connection = os::accept_socket(listener);
+                assert(connection != os::no_socket);
+                os::close_socket(connection);
+
+                return true;
+            };
+            session.tick();
+            startup_probed = probed();
+            session.android_seen_guest_ = true;
+            session.tick();
+            release_probed = probed();
+            session.android_spec_.clear();
+            session.android_powered_ = false;
+            session.android_.terminate(1000);
+        }
+
+        std::filesystem::remove_all(root);
+
+        if (startup_probed) {
+            throw std::runtime_error("Android shutdown probed the SDK port during startup");
+        }
+
+        if (!release_probed) {
+            throw std::runtime_error("Android shutdown skipped the port probe after startup");
+        }
+    }
+
     static void spontaneous_android_exit_closes_frontend() {
         const auto root = std::filesystem::canonical(std::filesystem::temp_directory_path()) /
                           ("session-spontaneous-exit-" + random_token());
@@ -5126,6 +5192,14 @@ int main(int argc, char **argv) try {
 
         if (argc == 2 && std::string_view(argv[1]) == "--qnx-acceptance-discard-only") {
             SessionPersistenceFixture::acceptance_discard_run();
+
+            return 0;
+        }
+
+        SessionPersistenceFixture::android_startup_defers_port_release_probe();
+
+        if (argc == 2 && std::string_view(argv[1]) == "--android-startup-port-probe-only") {
+            SessionPersistenceFixture::spontaneous_android_exit_closes_frontend();
 
             return 0;
         }

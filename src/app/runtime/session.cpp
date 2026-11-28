@@ -515,7 +515,6 @@ void Session::tick() {
 
     if (android_guest_possible) {
         auto port = android_spec_.at("port").get<unsigned>();
-        bool ports_free = tcp_port_free(port) && tcp_port_free(port + 1);
         deliveries_["android"]["wrapper"] = {{"pid", android_.pid()},
                                              {"alive", wrapper_alive},
                                              {"exit_code", android_.exit_code()}};
@@ -524,7 +523,8 @@ void Session::tick() {
                 (!wrapper_alive &&
                  (android_.exit_code() != 0 || now - android_started_ > std::chrono::seconds(10)));
 
-        if (ports_free && launch_finished) {
+        // A release probe binds the SDK ports. Delay it until it can establish an exit.
+        if (launch_finished && tcp_port_free(port) && tcp_port_free(port + 1)) {
             android_.terminate(1000);
             stop_owned_android_adb();
             verify_android_avd_storage_impl(
