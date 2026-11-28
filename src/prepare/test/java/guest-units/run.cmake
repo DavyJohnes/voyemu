@@ -2,9 +2,11 @@ cmake_minimum_required(VERSION 3.29)
 # Runs every *Test class of one guest Java unit on the host JVM.
 # UNIT=android-api compiles src/guest/android/api against the pinned android.jar; the tested classes
 # never call its stubs. UNIT=view-observation compiles the A9 view-observation component with the JVM
-# Android doubles in its host-tests directory.
+# Android doubles in its host-tests directory. UNIT=passion-mcu compiles the MCU patch classes
+# with the repository's OEM interface doubles and runs the tests at the host Java level.
 get_filename_component(ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../../.." ABSOLUTE)
 include("${ROOT}/src/prepare/test/jdk.cmake")
+set(RELEASE 8)
 if(UNIT STREQUAL "android-api")
     set(PLATFORM "${ROOT}/.local/toolchains/java-sdk/platforms/android-34/android.jar")
     if(NOT EXISTS "${PLATFORM}")
@@ -19,8 +21,23 @@ elseif(UNIT STREQUAL "view-observation")
     set(CLASSPATH)
     file(GLOB_RECURSE SOURCES "${COMPONENT}/src/*.java" "${COMPONENT}/host-tests/*.java")
     file(GLOB_RECURSE TESTS "${COMPONENT}/host-tests/*Test.java")
+elseif(UNIT STREQUAL "passion-mcu")
+    set(RELEASE 25)
+    set(CLASSPATH)
+    set(TEST_ROOT "${ROOT}/src/prepare/test")
+    file(GLOB PATCH_DIRS LIST_DIRECTORIES true "${ROOT}/profiles/*/patches/passion-api30-mcu-property/src/com/voyemu/vehicle")
+    list(LENGTH PATCH_DIRS PATCH_COUNT)
+    if(NOT PATCH_COUNT EQUAL 1)
+        message(FATAL_ERROR "Expected one Passion MCU patch source directory")
+    endif()
+    list(GET PATCH_DIRS 0 PATCH)
+    file(GLOB_RECURSE SOURCES "${TEST_ROOT}/fixtures/passion-mcu-property/*.java")
+    set(TESTS
+        "${TEST_ROOT}/java/com/voyemu/vehicle/PassionMcuPropertyTest.java"
+        "${TEST_ROOT}/java/com/voyemu/vehicle/PassionMcuProtocolTest.java")
+    list(APPEND SOURCES "${PATCH}/PassionMcuProperty.java" "${PATCH}/PassionMcuProtocol.java" ${TESTS})
 else()
-    message(FATAL_ERROR "UNIT must be android-api or view-observation")
+    message(FATAL_ERROR "UNIT must be android-api, view-observation or passion-mcu")
 endif()
 string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef TOKEN)
 set(WORK "${ROOT}/.local/build/tmp/guest-java-${UNIT}-${TOKEN}")
@@ -29,7 +46,7 @@ set(OPTIONS)
 if(CLASSPATH)
     set(OPTIONS -cp "${CLASSPATH}")
 endif()
-execute_process(COMMAND "${JAVAC}" -J-Xmx512m --release 8 -nowarn -encoding UTF-8 -proc:none ${OPTIONS} -d "${WORK}" ${SOURCES}
+execute_process(COMMAND "${JAVAC}" -J-Xmx512m --release "${RELEASE}" -nowarn -encoding UTF-8 -proc:none ${OPTIONS} -d "${WORK}" ${SOURCES}
     TIMEOUT 120 RESULT_VARIABLE RESULT OUTPUT_VARIABLE OUTPUT ERROR_VARIABLE ERROR)
 if(NOT RESULT EQUAL 0)
     message(FATAL_ERROR "Guest ${UNIT} compilation: ${RESULT}\n${OUTPUT}\n${ERROR}")

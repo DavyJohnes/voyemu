@@ -626,6 +626,7 @@ if(BUILD_TESTING)
     voyemu_add_test(prepare_java_android_stubs_oem LABELS oem deps TIMEOUT 300 COMMAND ${CMAKE_COMMAND} -DTEST_OEM=ON -P "${CMAKE_CURRENT_SOURCE_DIR}/../prepare/test/java/android-stubs/run.cmake")
     voyemu_add_test(guest_android_api_java LABELS deps source-fixture TIMEOUT 300 COMMAND ${CMAKE_COMMAND} -DUNIT=android-api -P "${CMAKE_CURRENT_SOURCE_DIR}/../prepare/test/java/guest-units/run.cmake")
     voyemu_add_test(view_observation_java LABELS host TIMEOUT 120 COMMAND ${CMAKE_COMMAND} -DUNIT=view-observation -P "${CMAKE_CURRENT_SOURCE_DIR}/../prepare/test/java/guest-units/run.cmake")
+    voyemu_add_test(passion_mcu_java LABELS host TIMEOUT 120 COMMAND ${CMAKE_COMMAND} -DUNIT=passion-mcu -P "${CMAKE_CURRENT_SOURCE_DIR}/../prepare/test/java/guest-units/run.cmake")
     voyemu_add_test(source_files LABELS host TIMEOUT 15 COMMAND ${CMAKE_COMMAND} "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/source-files-test" -P "${CMAKE_CURRENT_SOURCE_DIR}/source_files.test.cmake")
     # The documentation checker runs on synthetic trees; lint runs it on docs/.
     voyemu_add_test(check_docs LABELS host TIMEOUT 120 COMMAND "${voyemu_jdk}/bin/java" "${voyemu_project_root}/src/dev/checks/test/CheckDocsTest.java" "${voyemu_project_root}/src/dev/checks/CheckDocs.java" "${voyemu_project_root}/.local/build/tmp/check-docs")

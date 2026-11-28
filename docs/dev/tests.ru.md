@@ -49,7 +49,7 @@ ctest --test-dir .local/build/linux --label-exclude 'oem|deps' --output-on-failu
 | `java/host-unit/` | Запуск через CTest классов Java, которым нужны только исходники |
 | `java/android-stubs/` | Тесты гостевого кода Java на двойниках Android для JVM |
 | `java/oem/` | Тесты рецептов по группам профилей, которым нужны оригиналы |
-| `java/guest-units/` | Запуск через CTest тестов `src/guest/android/api/` и гостевых компонентов с двойниками Android для JVM в `host-tests/` |
+| `java/guest-units/` | Запуск через CTest тестов `src/guest/android/api/` и гостевых компонентов с двойниками Android и интерфейсов OEM для JVM |
 | Остальные каталоги | Сценарные тесты одного рецепта или компонента, у каждого свой `run.cmake` или `run.sh` |
 
 Тесты Java работают на закреплённом JDK хоста; `VOYEMU_JDK` задаёт другой каталог JDK.

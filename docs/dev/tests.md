@@ -49,7 +49,7 @@ Java tests live under `src/prepare/test/`:
 | `java/host-unit/` | The CTest runner for source-only Java classes |
 | `java/android-stubs/` | Tests of guest Java code on JVM doubles of Android |
 | `java/oem/` | Recipe tests per profile group that need OEM inputs |
-| `java/guest-units/` | The CTest runner for the tests of `src/guest/android/api/` and of guest components with JVM doubles of Android in `host-tests/` |
+| `java/guest-units/` | The CTest runner for the tests of `src/guest/android/api/` and of guest components with JVM doubles of Android and OEM interfaces |
 | Other directories | Scenario tests of one recipe or component, each with its own `run.cmake` or `run.sh` |
 
 Java tests run on the pinned JDK of the host; `VOYEMU_JDK` selects another JDK home.
