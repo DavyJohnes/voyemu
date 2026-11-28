@@ -1052,8 +1052,9 @@ Json prepare_qnx_passion_developer_images(const std::filesystem::path &root,
         new_host = replace_qnx_imagefs_file(new_host, path,
                                             sha256_bytes(read_qnx_imagefs_file(host, path)), bytes);
     };
-    replace_host("proc/boot/.script",
-                 adapt_qnx_passion_boot_script(read_qnx_imagefs_file(host, "proc/boot/.script")));
+    const auto script =
+            adapt_qnx_passion_boot_script(read_qnx_imagefs_file(host, "proc/boot/.script"));
+    replace_host("proc/boot/.script", adapt_qnx_passion_mounted_core(script));
     replace_host("proc/boot/procnto-smp-instr",
                  adapt_qnx_passion_procnto_environment(
                          read_qnx_imagefs_file(host, "proc/boot/procnto-smp-instr")));

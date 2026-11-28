@@ -240,14 +240,16 @@ std::string adapt_qnx_passion_symlinks(std::string_view original) {
     // and the OEM normalisation keeps only two of its tokens; hand the whole shipped suffix to
     // the "%s%s.so" call by replacing the built string pointer right before it and mapping that
     // suffix out of the .text slack.
-    constexpr std::size_t slack = 0x1c50;
-    static constexpr std::string_view suffix = "sa8155_mega_mon_v11.0.33";
+    constexpr std::size_t slack = 0x1c50, dalconfig_format = slack + 32, mapped_end = slack + 64;
+    constexpr auto suffix = "sa8155_mega_mon_v11.0.33"sv, format = "/proc/boot%s%s.so\0"sv;
+    static_assert(suffix.size() + 1 <= 32 && format.size() <= 32);
     need(field(result, 0xb0, 4) == 1 && field(result, 0xd0, 8) == slack &&
-                 field(result, 0xd8, 8) == slack,
+                 field(result, 0xd8, 8) == slack && field(result, 0xe8, 4) == 1 &&
+                 field(result, 0xf0, 8) >= mapped_end && result.size() >= mapped_end,
          "QNX_PASSION_SYMLINK_PHDR");
 
-    for (std::size_t at = 0; at < suffix.size() + 1; ++at) {
-        need(result[slack + at] == 0, "QNX_PASSION_SYMLINK_SLACK");
+    for (std::size_t at = slack; at < mapped_end; ++at) {
+        need(result[at] == 0, "QNX_PASSION_SYMLINK_SLACK");
     }
 
     need(field(result, 0x1488, 4) == 0xaa1903e0 && field(result, 0x148c, 4) == 0x97fffea9,
@@ -256,12 +258,22 @@ std::string adapt_qnx_passion_symlinks(std::string_view original) {
     // "<target>_unknown.so"; take the plain "%s.so" branch the board would take.
     need(field(result, 0x1548, 4) == 0x35000140, "QNX_PASSION_SYMLINK_QCPECFG");
     put(result, 0x1548, 0xd503201f, 4);
+    // Keep the OEM short-name creation and error handling. Its versioned target arrives in
+    // the core IFS mounted at /proc/boot, while the early loader still searches /lib64.
+    need(field(result, 0x14b4, 4) == 0x90000004 && field(result, 0x14b8, 4) == 0x9122d884 &&
+                 field(result, 0x14c0, 4) == 0x97fffea8 &&
+                 original.substr(0x18b6, 8) == "%s%s.so\0"sv &&
+                 original.substr(0x1b0b, 21) == "/lib64/libdalconfig-\0"sv,
+         "QNX_PASSION_DALCONFIG_FORMAT_PREIMAGE");
     result.replace(slack, suffix.size() + 1, std::string(suffix) + '\0');
-    put(result, 0xd0, slack + 32, 8);
-    put(result, 0xd8, slack + 32, 8);
+    result.replace(dalconfig_format, format.size(), format);
+    put(result, 0x14b8, 0x91000084U | ((dalconfig_format - 0x1000) << 10), 4);
+    put(result, 0xd0, mapped_end, 8);
+    put(result, 0xd8, mapped_end, 8);
     put(result, 0x1488, 0x90000000, 4);
     put(result, 0x148c, 0x91314000, 4);
-    need(std::string_view(result).substr(slack, suffix.size()) == suffix,
+    need(std::string_view(result).substr(slack, suffix.size()) == suffix &&
+                 std::string_view(result).substr(dalconfig_format, format.size()) == format,
          "QNX_PASSION_SYMLINK_SLACK_READBACK");
 
     return result;

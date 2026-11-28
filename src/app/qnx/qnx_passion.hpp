@@ -38,6 +38,8 @@ std::string prepare_qnx_passion_runtime(std::string_view source);
 std::string qnx_passion_network_script(std::string_view oem_startup, std::string_view address);
 std::string adapt_qnx_passion_startupmgr_entry(std::string_view original, std::string_view reader);
 std::string adapt_qnx_passion_boot_script(std::string_view original);
+// Bind the startupmgr loader environment and OEM mount wait to the verified core mount.
+std::string adapt_qnx_passion_mounted_core(std::string_view script);
 std::string adapt_qnx_passion_procnto_environment(std::string_view original);
 std::string adapt_qnx_passion_startupmgr(std::string_view original, std::string_view reader);
 std::string adapt_qnx_passion_startupmgr_dispatch(std::string_view original,

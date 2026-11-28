@@ -117,12 +117,135 @@ std::string adapt_qnx_passion_boot_script(std::string_view original) {
              {"/dev/ser1\0"sv, "/dev/text\0"sv, 2},
              {"/dev/slog2\0"sv, "/proc/boot\0"sv, 1},
              {"/dev/bmetrics\0"sv, "/proc/boot/./\0"sv, 1},
-             {"/bin/startupmgr\0-i\0ifs2\0-m\0/\0"sv, "/bin/startupmgr\0-i\0ifs2\0-m\0/\0"sv, 1},
+             // The adapted manager mounts the staged IFS at its default /proc/boot.
+             // Keep the boot record width and the argument boundaries of the OEM script.
+             {"/bin/startupmgr\0-i\0ifs2\0-m\0/\0"sv, "/bin/startupmgr\0-i\0ifs2\0-v\0v\0"sv, 1},
              {"PATH=/bin:/usr/bin:/usr/sbin:/usr/lib64:/etc:/sbin:/scripts\0"sv,
               "PATH=/proc/boot/bin:/proc/boot:/bin:/usr/bin:/sbin\0"sv, 12},
              {"LD_LIBRARY_PATH=/lib64/:/usr/lib64:/lib64/dll:/lib/:/usr/lib:/lib64/dll/pci\0"sv,
               "LD_LIBRARY_PATH=/lib64/:/usr/lib64:/lib64/dll:/lib/:/usr/lib:/lib64/dll/pci\0"sv,
               12}});
+}
+
+std::string adapt_qnx_passion_mounted_core(std::string_view script) {
+    constexpr Check checked{"QNX_PASSION_BOOT_SEARCH"};
+    constexpr auto command = "/bin/startupmgr\0-i\0ifs2\0-v\0v\0"sv;
+    constexpr auto padded_path = "PATH=/proc/boot/bin:/proc/boot:/bin:/usr/bin:/sbin/////////"sv;
+    constexpr auto path = "PATH=/proc/boot/bin:/proc/boot:/bin:/usr/bin:/sbin/"sv;
+    constexpr auto library_path =
+            "LD_LIBRARY_PATH=/lib64/:/usr/lib64:/lib64/dll:/lib/:/usr/lib:/lib64/dll/pci"sv;
+    constexpr auto stock_wait = "/proc/boot/ifs2.boot\0"sv,
+                   mounted_wait = "/proc/boot/proc/boot/ifs2.boot\0"sv;
+    constexpr std::size_t external_header = 12, wait_header = 6;
+
+    std::string output;
+
+    output.reserve(script.size());
+    unsigned managers = 0, early_commands = 0, alias_commands = 0, qcpe_services = 0, ptys = 0,
+             init_commands = 0, readiness_waits = 0;
+    auto append_record = [&](std::string &replacement) {
+        replacement.resize((replacement.size() + 3) & ~std::size_t{3}, '\0');
+        checked(replacement.size() <= UINT16_MAX, "encoded record extent");
+        put(replacement, 0, replacement.size(), 2);
+        output.append(replacement);
+    };
+
+    for (std::size_t offset = 0; offset + 4 <= script.size();) {
+        const auto size = static_cast<std::size_t>(field(script, offset, 2));
+
+        if (!size) {
+            checked(script.substr(offset) == "\0\0\0\0"sv && output.size() == offset &&
+                            managers == 1 && early_commands == 1 && alias_commands == 1 &&
+                            qcpe_services == 1 && ptys == 1 && init_commands == 1 &&
+                            readiness_waits == 1,
+                    "script terminator or extent");
+
+            return output.append(script.substr(offset));
+        }
+
+        checked(size >= 4 && size % 4 == 0 && size <= script.size() - offset, "record extent");
+        const auto record = script.substr(offset, size);
+        offset += size;
+
+        if (record[2] == 1 && size >= wait_header &&
+            record.substr(wait_header).starts_with(stock_wait)) {
+            checked(field(record, 4, 2) == 50 &&
+                            record.find_first_not_of('\0', wait_header + stock_wait.size()) ==
+                                    record.npos,
+                    "expected OEM mount wait");
+            // The verified core is mounted at /proc/boot and stores proc/boot/ifs2.boot.
+            std::string replacement(record.substr(0, wait_header));
+            replacement.append(mounted_wait);
+            append_record(replacement);
+            ++readiness_waits;
+            continue;
+        }
+
+        const bool external = record[2] == 0 && record.size() >= external_header;
+        const bool manager = external && record.substr(external_header).starts_with("on\0"sv) &&
+                             record.find(command, external_header) != record.npos;
+        const bool early = external &&
+                           record.substr(external_header).starts_with("/bin/cpush\0cpush\0"sv);
+
+        const bool aliases =
+                external &&
+                record.substr(external_header).starts_with("make_symlinks\0make_symlinks\0"sv);
+        const bool qcpe_service =
+                external &&
+                record.substr(external_header)
+                        .starts_with("on\0on\0-ae\0-T\0qcpe_service_t\0/bin/qcpe_service\0"sv);
+        const bool pty = external &&
+                         record.substr(external_header).starts_with("on\0on\0-T\0pty_t\0-u\0"sv);
+        const bool init = external &&
+                          record.substr(external_header).starts_with("tinit\0tinit\0"sv);
+
+        if (!manager && !early && !aliases && !qcpe_service && !pty && !init) {
+            output.append(record);
+            continue;
+        }
+
+        managers += manager;
+        early_commands += early;
+        alias_commands += aliases;
+        qcpe_services += qcpe_service;
+        ptys += pty;
+        init_commands += init;
+        std::string replacement(record.substr(0, external_header));
+        const unsigned arguments = 1u + static_cast<unsigned char>(record[10]);
+        const unsigned fields = arguments + static_cast<unsigned char>(record[11]);
+        unsigned paths = 0, searches = 0;
+        std::size_t cursor = external_header;
+
+        for (unsigned i = 0; i < fields; ++i) {
+            const auto end = record.find('\0', cursor);
+            checked(end != record.npos && end > cursor, "command or environment field");
+            const auto field = record.substr(cursor, end - cursor);
+            cursor = end + 1;
+
+            if (i >= arguments && field == padded_path) {
+                replacement.append(path);
+                ++paths;
+            } else {
+                replacement.append(field);
+
+                if (manager && i >= arguments && field == library_path) {
+                    // CAM and io-blk load drivers by basename from the mounted IFS.
+                    replacement.append(":/proc/boot/lib64:/proc/boot/lib64/dll");
+                    ++searches;
+                }
+            }
+
+            replacement.push_back('\0');
+        }
+
+        // Reclaim redundant PATH slashes so the script keeps its original IFS extent.
+        checked(paths == 1 && searches == unsigned(manager) && record.size() - cursor < 4 &&
+                        record.find_first_not_of('\0', cursor) == record.npos,
+                "expected environment and alignment padding");
+        append_record(replacement);
+    }
+
+    throw VoyemuError("QNX_PASSION_BOOT_SEARCH", "missing script terminator");
 }
 
 std::string adapt_qnx_passion_procnto_environment(std::string_view original) {
@@ -309,11 +432,12 @@ std::string adapt_qnx_passion_startupmgr_entry(std::string_view original, std::s
         std::size_t capacity;
     };
     using namespace std::string_view_literals;
-    constexpr std::array refs{Reference{0x9080, 0x41e68, 0x2acee, "/scripts/startup.sh\0"sv,
-                                        "/bin/ssplash\0"sv, sizeof("/proc/boot/bin/ssplash")},
-                              Reference{0xa838, 0x434e0, 0x2ab02, "/etc/graphics.conf\0"sv,
-                                        "/etc/graphics.conf\0"sv,
-                                        sizeof("/proc/boot/etc/graphics.conf")}};
+    // The display IFS is mounted at /proc/boot before the system root is available.
+    constexpr std::array refs{
+            Reference{0x9080, 0x41e68, 0x2acee, "/scripts/startup.sh\0"sv,
+                      "/proc/boot/bin/ssplash\0"sv, sizeof("/proc/boot/bin/ssplash")},
+            Reference{0xa838, 0x434e0, 0x2ab02, "/etc/graphics.conf\0"sv, "/etc/graphics.conf\0"sv,
+                      sizeof("/proc/boot/etc/graphics.conf")}};
 
     for (const auto &r : refs) {
         need(field(original, r.relocation, 8) == r.target &&

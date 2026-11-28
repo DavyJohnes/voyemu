@@ -29,6 +29,56 @@ template <class Function> void rejects(Function action) {
     need(failed);
 }
 
+using namespace std::string_view_literals;
+
+constexpr auto stock_ifs_command = "/bin/startupmgr\0-i\0ifs2\0-m\0/\0"sv,
+               virtual_ifs_command = "/bin/startupmgr\0-i\0ifs2\0-v\0v\0"sv;
+
+void check_virtual_ifs_command(std::string_view before, std::string_view after) {
+    const auto at = before.find(stock_ifs_command);
+
+    if (at == before.npos || before.find(stock_ifs_command, at + 1) != before.npos ||
+        before.size() != after.size() ||
+        after.substr(at, virtual_ifs_command.size()) != virtual_ifs_command ||
+        after.find(virtual_ifs_command) != at ||
+        after.find(virtual_ifs_command, at + 1) != after.npos ||
+        after.find(stock_ifs_command) != after.npos) {
+        throw std::runtime_error(
+                "Passion startupmgr boot script does not select the virtual IFS launch");
+    }
+}
+
+void boot_loader_fixture() {
+    std::string boot("-D\0SLOG2_PHYS\0/dev/ser1\0/dev/ser1\0/dev/slog2\0/dev/bmetrics\0"sv);
+
+    boot.append(stock_ifs_command);
+
+    for (unsigned i = 0; i < 12; ++i) {
+        boot.append(
+                "PATH=/bin:/usr/bin:/usr/sbin:/usr/lib64:/etc:/sbin:/scripts\0"
+                "LD_LIBRARY_PATH=/lib64/:/usr/lib64:/lib64/dll:/lib/:/usr/lib:/lib64/dll/pci\0"sv);
+    }
+
+    const auto output = adapt_qnx_passion_boot_script(boot);
+    check_virtual_ifs_command(boot, output);
+
+    for (std::size_t i = 0; i < boot.size(); ++i) {
+        need((boot[i] == 0) == (output[i] == 0));
+    }
+
+    rejects([&] {
+        adapt_qnx_passion_boot_script(boot + std::string(stock_ifs_command));
+    });
+    rejects([&] {
+        adapt_qnx_passion_boot_script(output);
+    });
+    auto changed = boot;
+    changed[changed.find(stock_ifs_command) + stock_ifs_command.size() - 2] = 'x';
+    rejects([&] {
+        adapt_qnx_passion_boot_script(changed);
+    });
+}
+
 // Synthetic OEM startup functions: one VLAN per line kind, the S32G M-core ARP, unrelated noise.
 void network_script() {
     std::string vlans;
@@ -333,15 +383,9 @@ int main(int argc, char **argv) {
                          "c5a32111a8be792f029ddec51413a98858335ff0aa98fdbed0d04f0f6e579c1b");
             const auto script = read_qnx_imagefs_file(host, "proc/boot/.script"),
                        output = adapt_qnx_passion_boot_script(script);
-            using namespace std::string_view_literals;
-            const auto original_args = "/bin/startupmgr\0-i\0ifs2\0-m\0/\0"sv,
-                       bad_args = "/bin/startupmgr\0-i\0ifs2\0-v\0v\0"sv;
-            const auto at = script.find(original_args);
-            need(at != std::string::npos &&
-                 script.find(original_args, at + 1) == std::string::npos);
-            need(output.substr(at, original_args.size()) == original_args &&
-                 output.find(bad_args) == std::string::npos);
-            // Exact original parser: default /proc/boot, getopt 'm' stores optarg in same field.
+            check_virtual_ifs_command(script, output);
+            const auto at = script.find(stock_ifs_command);
+            // The OEM parser defaults to /proc/boot. Explicit -m replaces that path.
             need(manager.substr(0x2b8e2, 11) == "/proc/boot\0"sv &&
                  manager.substr(0x2bf24, 18) == "ci:m:f:k:vt:z:hdE\0"sv);
             need(sha256_bytes(std::string_view(manager).substr(0xe7e0, 0xc)) ==
@@ -357,13 +401,6 @@ int main(int argc, char **argv) {
                          "d6023a6679d687fb1a0bcef24f644b9a37c03791844edd4c246f6f797094f08f");
             need(read_qnx_imagefs_file(core, "proc/boot/ifs2.boot").size() == 18 &&
                  read_qnx_imagefs_file(core, "lib64/libclock_client.so").size() == 16934);
-            auto visible = [](std::string_view mount, std::string_view name) {
-                return std::string(mount) + (mount == "/" ? "" : "/") + std::string(name);
-            };
-            need(visible("/proc/boot", "proc/boot/ifs2.boot") != "/proc/boot/ifs2.boot" &&
-                 visible("/", "proc/boot/ifs2.boot") == "/proc/boot/ifs2.boot");
-            need(visible("/proc/boot", "lib64/libclock_client.so") != "/lib64/libclock_client.so" &&
-                 visible("/", "lib64/libclock_client.so") == "/lib64/libclock_client.so");
 
             for (std::size_t i = 0; i < script.size(); ++i) {
                 need((script[i] == 0) == (output[i] == 0));
@@ -371,14 +408,14 @@ int main(int argc, char **argv) {
 
             rejects([&] {
                 auto bad = script;
-                bad[at + original_args.size() - 2] = 'x';
+                bad[at + stock_ifs_command.size() - 2] = 'x';
                 adapt_qnx_passion_boot_script(bad);
             });
             rejects([&] {
                 adapt_qnx_passion_boot_script(output);
             });
             std::cout
-                    << "OLD own default /proc/boot namespace RED; preserved OEM -m / makes actual marker/library paths GREEN; policy/payload unchanged; guest mapping separate\n";
+                    << "Passion OEM parser, IFS members and virtual boot command passed; guest mount verified separately\n";
 
             return 0;
         }
@@ -539,6 +576,7 @@ int main(int argc, char **argv) {
             validate_qnx_passion_runtime(runtime.substr(0, runtime.rfind('\n')));
         });
         network_script();
+        boot_loader_fixture();
         /* The capacity is deliberately not part of the shared contract (the OEM script and this
          * runtime size different devices), so the rejected variants change what the contract does
          * pin. */
@@ -587,8 +625,12 @@ int main(int argc, char **argv) {
         });
 
         if (argc == 4 && std::string_view(argv[1]) == "--dispatch") {
-            const auto original = read(argv[2]), reader = read(argv[3]),
-                       output = adapt_qnx_passion_startupmgr_dispatch(original, reader);
+            const auto source = read(argv[2]), reader = read(argv[3]);
+            const auto original = source.size() == 217630
+                                          ? source
+                                          : read_qnx_imagefs_file(decode_qnx_passion_host(source),
+                                                                  "bin/startupmgr");
+            const auto output = adapt_qnx_passion_startupmgr_dispatch(original, reader);
             need(output.size() == original.size());
             auto word = [](std::string_view bytes, std::size_t at) {
                 std::uint32_t n = 0;
@@ -626,11 +668,17 @@ int main(int argc, char **argv) {
                  entry.substr(0x30e78) == original.substr(0x30e78));
             need(entry.substr(0x8eb8, 24) == original.substr(0x8eb8, 24) &&
                  entry.substr(0xa8e0, 24) == original.substr(0xa8e0, 24));
-            need(entry.find("/bin/ssplash", 0x30bcc) == 0x30bcc);
-            need(entry.substr(0x30bcc, 23) ==
-                         std::string("/bin/ssplash\0", 13) + std::string(10, 0) &&
-                 entry.substr(0x30be3, 29) ==
-                         std::string("/etc/graphics.conf\0", 19) + std::string(10, 0));
+            constexpr auto runtime = "/proc/boot/bin/ssplash\0"sv;
+            const auto relocation = word(entry, 0x9080 + 16);
+
+            if (relocation != 0x30bcc || word(entry, 0x9080 + 20) ||
+                std::string_view(entry).substr(relocation, runtime.size()) != runtime) {
+                throw std::runtime_error(
+                        "Passion startupmgr entry must point to the mounted OEM ssplash");
+            }
+
+            need(entry.substr(0x30be3, 29) ==
+                 std::string("/etc/graphics.conf\0", 19) + std::string(10, 0));
             rejects([&] {
                 adapt_qnx_passion_startupmgr_entry(entry, reader);
             });
@@ -738,6 +786,40 @@ int main(int argc, char **argv) {
                        new_procnto = adapt_qnx_passion_procnto_environment(procnto);
             need(new_script.size() == script.size() && new_procnto.size() == procnto.size() &&
                  new_script != script && new_procnto != procnto);
+
+            check_virtual_ifs_command(script, new_script);
+            constexpr auto script_member = "proc/boot/.script"sv;
+            const auto launch_script = adapt_qnx_passion_mounted_core(new_script);
+            constexpr auto loader_path =
+                    "LD_LIBRARY_PATH=/lib64/:/usr/lib64:/lib64/dll:/lib/:/usr/lib:/lib64/dll/pci:"
+                    "/proc/boot/lib64:/proc/boot/lib64/dll\0"sv;
+            const auto search_at = launch_script.find(loader_path);
+
+            if (search_at == launch_script.npos) {
+                throw std::runtime_error(
+                        "Passion startupmgr cannot search the mounted IFS for disk plugins");
+            }
+
+            need(launch_script.size() == new_script.size() &&
+                 launch_script.find(loader_path, search_at + 1) == launch_script.npos &&
+                 launch_script.find(virtual_ifs_command) < search_at);
+            constexpr auto old_wait = "\x32\0/proc/boot/ifs2.boot\0"sv,
+                           mount_wait = "\x32\0/proc/boot/proc/boot/ifs2.boot\0"sv;
+            need(new_script.find(old_wait) != new_script.npos &&
+                 launch_script.find(old_wait) == launch_script.npos &&
+                 launch_script.find(mount_wait) != launch_script.npos);
+            const auto patched_host = replace_qnx_imagefs_file(host, script_member,
+                                                               sha256_bytes(script), launch_script);
+            const auto patched_lzo = encode_qnx_passion_host(original, patched_host);
+            const auto patched_kernel = assemble_qnx_passion_11713_config_kernel(
+                    original, patched_lzo, sha256_bytes(patched_host));
+            const auto unpacked = decode_qnx_declared_boot_stream(
+                    std::string_view(patched_kernel).substr(0x69108), 68, host.size());
+            need(unpacked == patched_host &&
+                 read_qnx_imagefs_file(unpacked, script_member) == launch_script);
+            rejects([&] {
+                adapt_qnx_passion_mounted_core(launch_script);
+            });
 
             for (std::size_t at = 0; at < script.size(); ++at) {
                 need((script[at] == 0) == (new_script[at] == 0));

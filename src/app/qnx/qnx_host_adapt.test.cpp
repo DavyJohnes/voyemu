@@ -2,6 +2,8 @@
 #include "process.hpp"
 #include "qnx_imagefs.hpp"
 #include "qnx_lzo.hpp"
+#include "qnx_lzo_pack.hpp"
+#include "qnx_passion.hpp"
 #include <algorithm>
 #include <fstream>
 #include <iostream>
@@ -415,7 +417,48 @@ int main(int argc, char **argv) {
         }
 
         if (argc == 3 && std::string_view(argv[1]) == "--passion-symlinks") {
-            const auto original = dma_read(argv[2]), output = adapt_qnx_passion_symlinks(original);
+            const auto supplied = dma_read(argv[2]);
+            const bool oem_kernel = supplied.size() != 13026;
+            const auto host = oem_kernel ? decode_qnx_passion_host(supplied) : std::string{};
+            const auto original = oem_kernel ? read_qnx_imagefs_file(host, "bin/make_symlinks")
+                                             : supplied;
+            const auto output = adapt_qnx_passion_symlinks(original);
+            constexpr auto format_add = 0x14b8;
+            auto check_target = [&](std::string_view helper) {
+                dma_need(dma_word(helper, format_add - 4) == 0x90000004 &&
+                                 (dma_word(helper, format_add) & 0xffc003ff) == 0x91000084,
+                         "Passion DAL link format reference");
+                const auto format = 0x1000 + ((dma_word(helper, format_add) >> 10) & 0xfff);
+                const auto prefix = helper.find(std::string_view("/lib64/libdalconfig-\0", 20));
+                dma_need(prefix != helper.npos && std::string_view(helper).substr(0x1c50, 24) ==
+                                                          "sa8155_mega_mon_v11.0.33",
+                         "Passion OEM DAL link inputs");
+                const auto end = helper.find('\0', format);
+                dma_need(end != helper.npos, "Passion DAL link format terminator");
+                const auto pattern = helper.substr(format, end - format);
+                constexpr std::string_view oem_format = "%s%s.so";
+                dma_need(pattern == oem_format || pattern == "/proc/boot%s%s.so",
+                         "Passion DAL link format");
+                const auto target =
+                        std::string(pattern.substr(0, pattern.size() - oem_format.size())) +
+                        std::string(helper.substr(prefix, 20)) +
+                        std::string(helper.substr(0x1c50, 24)) + ".so";
+                dma_need(target == "/proc/boot/lib64/libdalconfig-sa8155_mega_mon_v11.0.33.so",
+                         "Passion DAL alias target does not resolve to the mounted OEM provider");
+            };
+            check_target(output);
+
+            if (oem_kernel) {
+                constexpr std::string_view member = "bin/make_symlinks";
+                const auto image = replace_qnx_imagefs_file(host, member, sha256_bytes(original),
+                                                            output);
+                const auto stream = encode_qnx_passion_host(supplied, image);
+                const auto restored = decode_qnx_declared_boot_stream(stream, 68, host.size());
+                dma_need(restored == image && read_qnx_imagefs_file(restored, member) == output,
+                         "Passion DAL link OEM ImageFS/LZO roundtrip");
+                check_target(read_qnx_imagefs_file(restored, member));
+            }
+
             dma_need(output.size() == original.size() && dma_word(output, 0x1034) == 0x1400000a &&
                              dma_word(output, 0x1488) == 0x90000000 &&
                              dma_word(output, 0x148c) == 0x91314000 &&
@@ -433,21 +476,26 @@ int main(int argc, char **argv) {
 
                 return v;
             };
-            dma_need(qword(0xd0) == 0x1c70 && qword(0xd8) == 0x1c70, "passion symlink phdr extent");
-            unsigned changed = 0;
+            dma_need(qword(0xd0) == 0x1c90 && qword(0xd8) == 0x1c90, "passion symlink phdr extent");
 
             for (std::size_t at = 0; at < output.size(); ++at) {
-                changed += output[at] != original[at];
+                if (output[at] == original[at]) {
+                    continue;
+                }
+
+                dma_need((0xd0 <= at && at < 0xe0) || (0x1034 <= at && at < 0x1038) ||
+                                 (0x1488 <= at && at < 0x1490) ||
+                                 (format_add <= at && at < format_add + 4) ||
+                                 (0x1548 <= at && at < 0x154c) || (0x1c50 <= at && at < 0x1c90),
+                         "passion symlink changed range");
             }
 
-            dma_need(changed == 40, "passion symlink changed range");
-
-            for (unsigned which = 0; which < 2; ++which) {
+            for (unsigned which = 0; which < 3; ++which) {
                 bool rejected = false;
                 try {
-                    if (which == 0) {
+                    if (which < 2) {
                         auto bad = original;
-                        bad[0x1034] ^= 1;
+                        bad[which == 0 ? 0x1034 : format_add] ^= 1;
                         adapt_qnx_passion_symlinks(bad);
                     } else {
                         adapt_qnx_passion_symlinks(output);
