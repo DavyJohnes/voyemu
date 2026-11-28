@@ -1745,6 +1745,7 @@ int App::run() {
 
     ui_ = std::make_unique<cluster::Window>(options_, std::move(keyboard_transport));
     std::unique_ptr<voyemu::frames::Reader> reader;
+    voyemu::frames::Frame qnx_frame;
 
     if (cluster_visible() && !options_.frame.empty()) {
         reader = std::make_unique<voyemu::frames::Reader>(options_.frame);
@@ -1930,18 +1931,16 @@ int App::run() {
             }
 
             try {
-                if (!media_options_ || qnx_active) {
-                    if (auto latest = reader->read_latest(sequence)) {
-                        if (!qnx_) {
-                            qnx_ = own(stream_texture(renderer_, SDL_PIXELFORMAT_ARGB8888, false));
-                        }
-
-                        need(SDL_UpdateTexture(qnx_, nullptr, latest->bgra.data(), 7680),
-                             "WINDOW_TEXTURE: cannot upload cluster frame");
-                        sequence = latest->sequence;
-                        qnx_timestamp = latest->timestamp_ns;
-                        ui_->frame_error({});
+                if ((!media_options_ || qnx_active) && reader->read_latest(qnx_frame, sequence)) {
+                    if (!qnx_) {
+                        qnx_ = own(stream_texture(renderer_, SDL_PIXELFORMAT_ARGB8888, false));
                     }
+
+                    need(SDL_UpdateTexture(qnx_, nullptr, qnx_frame.bgra.data(), 7680),
+                         "WINDOW_TEXTURE: cannot upload cluster frame");
+                    sequence = qnx_frame.sequence;
+                    qnx_timestamp = qnx_frame.timestamp_ns;
+                    ui_->frame_error({});
                 }
 
                 if (reader->invalidated()) {
