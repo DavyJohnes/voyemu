@@ -28,6 +28,19 @@ public final class NativeFilesTest {
                 graph611.size() == 8 && graph731.size() == 9,
                 "Exact Free native graph sizes required");
         require(graphWithoutNavi.equals(graph611), "qinggan11 non-Navi graph differs");
+
+        for (var graph : List.of(graph611, graph731)) {
+            require(
+                    graph.stream()
+                            .filter(spec -> spec.id().equals("can-early-property-contexts-api30"))
+                            .map(Api30NativeFiles.Spec::outputPin)
+                            .toList()
+                            .equals(
+                                    List.of(
+                                            "3ba593c9e010284511a1433a599c345e89c115122059238cd3aa9842fb33cbcd")),
+                    "Rear screen standby property output must match the native producer");
+        }
+
         require(
                 graph731.stream()
                         .filter(spec -> !graph611.contains(spec))

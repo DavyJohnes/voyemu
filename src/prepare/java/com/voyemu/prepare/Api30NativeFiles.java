@@ -70,7 +70,7 @@ final class Api30NativeFiles {
                             "can-early-property-contexts-api30",
                             "/system/etc/selinux/plat_property_contexts",
                             "a49213f01ea1f8ec19b41311116bc9324c682af1482297e4bbbc05265dfd623e",
-                            "6618819c1a2cf856486d66e270459aeccfe03d8d7837c9cc946940cd5a104493"),
+                            "3ba593c9e010284511a1433a599c345e89c115122059238cd3aa9842fb33cbcd"),
                     new Spec(
                             "selinux-hash-api30",
                             "/system/etc/selinux/plat_sepolicy_and_mapping.sha256",

@@ -536,7 +536,7 @@ void verify_offline_policy_pins() {
                       api30_contexts =
                               "873da6472b242a86d657900bdd90d4fa458dbde615c75ea406c6806f06ce8ecc",
                       api30_properties =
-                              "6618819c1a2cf856486d66e270459aeccfe03d8d7837c9cc946940cd5a104493";
+                              "3ba593c9e010284511a1433a599c345e89c115122059238cd3aa9842fb33cbcd";
 
     android_candidate_offline_policy_pin("patched:can-early-policy-a9", policy);
     android_candidate_offline_policy_pin("patched:can-early-file-contexts-a9", contexts);
@@ -545,8 +545,23 @@ void verify_offline_policy_pins() {
                                               {"board", "8155"},
                                               {"features", {{"original_navi", true}}}});
     android_candidate_offline_policy_pin("patched:can-early-file-contexts-api30", api30_contexts);
-    android_candidate_offline_policy_pin("patched:can-early-property-contexts-api30",
-                                         api30_properties);
+
+    for (const auto &id :
+         embedded_profile_names(ProfilePlatform::qinggan11, ProfileBoard::sa8155)) {
+        const auto &profile = embedded_profile(id).at("definition");
+        android_candidate_offline_policy_pin("patched:can-early-property-contexts-api30",
+                                             api30_properties, profile);
+        bool refused = false;
+        try {
+            android_candidate_offline_policy_pin(
+                    "patched:can-early-property-contexts-api30",
+                    "6618819c1a2cf856486d66e270459aeccfe03d8d7837c9cc946940cd5a104493", profile);
+        } catch (const VoyemuError &) {
+            refused = true;
+        }
+
+        check(refused);
+    }
 
     for (const auto &[artifact, hash] : std::vector<std::pair<std::string, std::string>>{
                  {"patched:can-early-policy-a9",

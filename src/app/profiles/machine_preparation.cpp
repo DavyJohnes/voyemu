@@ -1459,7 +1459,11 @@ void android_candidate_offline_policy_pin(const std::string &artifact, const std
         need(expected == "873da6472b242a86d657900bdd90d4fa458dbde615c75ea406c6806f06ce8ecc",
              "offline API30 contexts output pin differs");
     } else if (artifact == "patched:can-early-property-contexts-api30") {
-        need(expected == "6618819c1a2cf856486d66e270459aeccfe03d8d7837c9cc946940cd5a104493",
+        const auto recipes = api30_file_recipes_for_profile(profile);
+        const auto recipe = std::ranges::find(recipes, "can-early-property-contexts-api30",
+                                              &Api30FileRecipe::id);
+        need(qinggan11_platform(profile) && recipe != recipes.end() &&
+                     expected == recipe->output_sha256,
              "offline API30 property contexts output pin differs");
     } else {
         need(false, "unknown offline policy artifact");
