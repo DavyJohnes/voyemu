@@ -2956,6 +2956,30 @@ int main(int argc, char **argv) {
             return 0;
         }
 
+        if (argc == 2 && std::string_view(argv[1]) == "--started-package-flush") {
+            const Json config = {
+                    {"start", Json::array({"com.example.bootstrap/.Service",
+                                           Json{{"component", "com.example.oem/.Service"},
+                                                {"mode", "service"}}})}};
+            const auto xml = [](std::string_view bootstrap, std::string_view oem) {
+                return "<package-restrictions><pkg name=\"com.example.bootstrap\" " +
+                       std::string(bootstrap) + "/><pkg name=\"com.example.oem\" " +
+                       std::string(oem) + "/></package-restrictions>";
+            };
+            // PackageManager may acknowledge a first service start before its delayed XML write.
+            check(!android_candidate_package_settings_flushed(xml("stopped=\"true\"", ""), config));
+            check(!android_candidate_package_settings_flushed(xml("", "stopped=\"true\""), config));
+            check(!android_candidate_package_settings_flushed("<package-restrictions/>", config));
+            check(android_candidate_package_settings_flushed(xml("", ""), config));
+            check(android_candidate_package_settings_flushed(
+                    xml("stopped=\"false\"", "stopped=\"false\""), config));
+            check(android_candidate_package_settings_flushed(
+                    xml("stopped=\"true\"", "stopped=\"true\""), Json::object()));
+            std::cout << "started package restrictions persisted before reboot\n";
+
+            return 0;
+        }
+
         if (argc == 2 && std::string_view(argv[1]) == "--home-role") {
             home_role_fixture();
 

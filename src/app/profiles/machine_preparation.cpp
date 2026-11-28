@@ -273,6 +273,20 @@ void android_candidate_home_role_persisted(
 
 bool android_candidate_package_settings_flushed(const std::string &xml, const Json &config,
                                                 const std::optional<std::string> &home_query) {
+    for (const auto &command : android_candidate_start_commands({{"configure", config}})) {
+        const auto &component = command.back();
+        const auto package = component.substr(0, component.find('/'));
+        std::smatch entry;
+        const std::regex package_entry("<pkg\\b[^>]*\\sname=\"" + regex_escape(package) +
+                                       "\"[^>]*>");
+
+        // The acknowledged start clears stopped in memory before PackageManager writes the XML.
+        if (!std::regex_search(xml, entry, package_entry) ||
+            std::regex_search(entry.str(), std::regex(R"xml(\sstopped="true")xml"))) {
+            return false;
+        }
+    }
+
     for (const auto &name : config.value("disabled", Json::array())) {
         if (!std::regex_search(xml, std::regex("name=\"" + regex_escape(name.get<std::string>()) +
                                                "\"[^>]*enabled=\"3\""))) {
