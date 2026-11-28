@@ -628,8 +628,7 @@ private:
             const std::function<std::size_t(std::uint64_t, std::span<std::byte>)> &read_ram);
     void retire_dead_graphics(
             const std::function<std::size_t(std::uint64_t, std::span<std::byte>)> &read_ram);
-    void retire_graphics_worker(std::size_t index, bool unclean,
-                                const char *reason = "rpc_channel_invalidated",
+    void retire_graphics_worker(std::size_t index, bool unclean, const char *reason,
                                 bool republish = true);
     // The MCU receiver retired in this generation without a successor, and the last vehicle
     // receipt of the generation; both are null when absent.

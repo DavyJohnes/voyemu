@@ -862,7 +862,8 @@ void Session::poll_qnx() {
         }
 
         if (clean || invalidated) {
-            retire_graphics_worker(i, invalidated);
+            retire_graphics_worker(i, invalidated,
+                                   invalidated ? "rpc_channel_invalidated" : "retired");
             continue;
         }
 

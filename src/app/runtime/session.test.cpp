@@ -205,6 +205,81 @@ struct SessionPersistenceFixture {
         std::filesystem::remove_all(root);
     }
 
+    static void graphics_retirement_reason(const std::filesystem::path &executable) {
+        const auto root = std::filesystem::canonical(std::filesystem::temp_directory_path()) /
+                          ("voyemu-graphics-retirement-" + random_token());
+        ensure_private_directory(root);
+        {
+            Session session(root, random_token());
+            session.cluster_generation_ = 2;
+            session.qmp_cont_ = true;
+            session.cluster_spec_ = {{"ram", (root / "absent-ram.bin").string()}};
+
+            ProcessSpec child;
+            child.executable = executable;
+            child.arguments = {"--screen-stream-worker-fixture"};
+            child.output = root / "qnx-fixture.log";
+            session.qnx_ = ChildProcess::launch(child);
+
+            constexpr std::uint64_t clean_address = 0x50001000, invalidated_address = 0x50002000;
+            auto launch_worker = [&](std::uint64_t address, std::uint64_t nonce,
+                                     const char *exit_mode) {
+                child.arguments = {"--graphics-retirement-worker-fixture", exit_mode};
+                child.output = root / ("worker-" + std::to_string(address) + ".log");
+                session.graphics_.push_back(ChildProcess::launch(child));
+                session.producers_.push_back(address);
+                session.graphics_owners_.push_back({nonce, 42, nonce + 100});
+
+                return session.graphics_.back().pid();
+            };
+            const auto clean = launch_worker(clean_address, 41, "retired");
+            const auto invalidated = launch_worker(invalidated_address, 42, "invalidated");
+            write_private_json(root / ("retired-" + std::to_string(clean_address) + ".json"),
+                               {{"schema", 1},
+                                {"producer_address", clean_address},
+                                {"worker_pid", clean},
+                                {"acknowledged", true}});
+            write_private_json(root / "worker-disposition-42.json",
+                               {{"schema", 1},
+                                {"reason", "rpc_channel_invalidated"},
+                                {"producer_address", invalidated_address},
+                                {"worker_pid", invalidated},
+                                {"generation", 2},
+                                {"nonce", 42},
+                                {"session_id", session.session_id_},
+                                {"guest_pid", 42},
+                                {"producer_incarnation", 142}});
+
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+
+            for (auto &worker : session.graphics_) {
+                while (worker.alive() && std::chrono::steady_clock::now() < deadline) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+
+                assert(!worker.alive());
+            }
+
+            session.poll_qnx();
+            assert(session.qnx_.alive() && session.graphics_.empty() && session.producers_.empty());
+            session.qnx_.terminate(1000);
+            const auto clean_record =
+                    read_private_json(root / "producer-history/2/41/retirement.json", 1024);
+            const auto invalidated_record =
+                    read_private_json(root / "producer-history/2/42/retirement.json", 1024);
+            assert(clean_record.at("exit_code") == 0 && clean_record.at("unclean") == false);
+            assert(invalidated_record.at("exit_code") == 70 &&
+                   invalidated_record.at("unclean") == true &&
+                   invalidated_record.at("reason") == "rpc_channel_invalidated");
+
+            if (clean_record.at("reason") != "retired") {
+                throw std::runtime_error("acknowledged graphics exit archived as " +
+                                         clean_record.at("reason").get<std::string>());
+            }
+        }
+        std::filesystem::remove_all(root);
+    }
+
     // The MCU receiver of a generation dies (Screen ESRCH retirement): the vehicle delivery
     // reports the unavailable receiver with the last receipt instead of an endless queue, a
     // successor owes a receipt of its own and no receipt of the dead receiver is accepted.
@@ -4884,6 +4959,10 @@ static void qinggan11_vehicle_catalog() {
 }
 
 int main(int argc, char **argv) try {
+    if (argc == 3 && std::string_view(argv[1]) == "--graphics-retirement-worker-fixture") {
+        return std::string_view(argv[2]) == "retired" ? 0 : 70;
+    }
+
     if (argc == 2 && std::string_view(argv[1]) == "--screen-stream-worker-fixture") {
         std::this_thread::sleep_for(std::chrono::seconds(30));
 
@@ -4898,6 +4977,19 @@ int main(int argc, char **argv) try {
 
     if (handoff_only) {
         std::cout << "OEM Screen handoff and continuous reader guards passed\n";
+
+        return 0;
+    }
+
+    const bool retirement_only = argc == 2 &&
+                                 std::string_view(argv[1]) == "--graphics-retirement-only";
+
+    if (argc == 1 || retirement_only) {
+        SessionPersistenceFixture::graphics_retirement_reason(std::filesystem::canonical(argv[0]));
+    }
+
+    if (retirement_only) {
+        std::cout << "QNX graphics retirement reasons passed\n";
 
         return 0;
     }
