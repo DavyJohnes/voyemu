@@ -219,6 +219,26 @@ ChildProcess ChildProcess::launch(const ProcessSpec &spec) {
     return child;
 }
 
+static bool process_exited(HANDLE process) {
+    const auto state = WaitForSingleObject(process, 0);
+
+    if (state != WAIT_OBJECT_0 && state != WAIT_TIMEOUT) {
+        throw VoyemuError("PROCESS_WAIT", "cannot wait for owned process");
+    }
+
+    return state == WAIT_OBJECT_0;
+}
+
+static int completed_process_exit_code(HANDLE process) {
+    DWORD code = 0;
+
+    if (!GetExitCodeProcess(process, &code)) {
+        throw VoyemuError("PROCESS_WAIT", "cannot query owned process");
+    }
+
+    return static_cast<int>(code);
+}
+
 bool ChildProcess::alive() {
     if (impl_ && impl_->wine_native) {
         return impl_->wine_native->alive();
@@ -228,17 +248,11 @@ bool ChildProcess::alive() {
         return false;
     }
 
-    DWORD code = 0;
-
-    if (!GetExitCodeProcess(impl_->process, &code)) {
-        throw VoyemuError("PROCESS_WAIT", "cannot query owned process");
-    }
-
-    if (code == STILL_ACTIVE) {
+    if (!process_exited(impl_->process)) {
         return true;
     }
 
-    impl_->exit_code = static_cast<int>(code);
+    impl_->exit_code = completed_process_exit_code(impl_->process);
     impl_->finished = true;
     CloseHandle(impl_->process);
     impl_->process = nullptr;
@@ -383,66 +397,68 @@ ProcessResult execute_capture(const ProcessSpec &spec, int timeout_ms, std::size
         throw VoyemuError("PROCESS_PIPE", "cannot create capture");
     }
 
-    SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0);
-    std::unique_ptr<ChildProcess::Impl> child;
-    try {
-        child.reset(launch_native(spec, write));
-    } catch (...) {
-        CloseHandle(read);
-        CloseHandle(write);
-        throw;
-    }
+    using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
+    const Handle reader(read, &CloseHandle);
+    Handle writer(write, &CloseHandle);
+    SetHandleInformation(reader.get(), HANDLE_FLAG_INHERIT, 0);
+    const std::unique_ptr<ChildProcess::Impl> child(launch_native(spec, writer.get()));
+    const Handle process(child->process, &CloseHandle);
+    const Handle job(child->job, &CloseHandle);
+    writer.reset();
 
-    CloseHandle(write);
-
-    while (true) {
+    const auto drain = [&]() {
         DWORD available = 0;
-        PeekNamedPipe(read, nullptr, 0, nullptr, &available, nullptr);
 
-        if (available) {
+        if (!PeekNamedPipe(reader.get(), nullptr, 0, nullptr, &available, nullptr)) {
+            if (GetLastError() == ERROR_BROKEN_PIPE) {
+                return false;
+            }
+
+            throw VoyemuError("PROCESS_PIPE", "cannot inspect capture");
+        }
+
+        if (available > output_limit - result.output.size()) {
+            throw VoyemuError("PROCESS_EXTENT", "capture exceeded bound");
+        }
+
+        const auto had_output = available != 0;
+
+        while (available) {
             char buffer[4096];
             DWORD count = 0;
-            ReadFile(read, buffer, std::min<DWORD>(available, sizeof buffer), &count, nullptr);
 
-            if (result.output.size() + count > output_limit) {
-                TerminateJobObject(child->job, 1);
-                CloseHandle(child->process);
-                CloseHandle(child->job);
-                CloseHandle(read);
-                throw VoyemuError("PROCESS_EXTENT", "capture exceeded bound");
+            if (!ReadFile(reader.get(), buffer, std::min<DWORD>(available, sizeof buffer), &count,
+                          nullptr) ||
+                count == 0) {
+                throw VoyemuError("PROCESS_PIPE", "cannot read capture");
             }
 
             result.output.append(buffer, count);
-            continue;
+            available -= count;
         }
 
-        DWORD code = 0;
-        GetExitCodeProcess(child->process, &code);
+        return had_output;
+    };
 
-        if (code != STILL_ACTIVE) {
-            result.exit_code = static_cast<int>(code);
-            break;
-        }
-
+    while (!process_exited(process.get())) {
         if (std::chrono::steady_clock::now() >= deadline) {
             result.timed_out = true;
-            TerminateJobObject(child->job, 1);
-            WaitForSingleObject(child->process, 1000);
-            break;
+            TerminateJobObject(job.get(), 1);
+            WaitForSingleObject(process.get(), 1000);
+
+            return result;
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (!drain()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
     }
 
-    if (!result.timed_out) {
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-        SetInformationJobObject(child->job, JobObjectExtendedLimitInformation, &limits,
-                                sizeof limits);
-    }
-
-    CloseHandle(child->process);
-    CloseHandle(child->job);
-    CloseHandle(read);
+    // Read the queued tail after the child exits, even if a descendant still holds the pipe.
+    drain();
+    result.exit_code = completed_process_exit_code(process.get());
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof limits);
 
     return result;
 }

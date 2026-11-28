@@ -346,14 +346,14 @@ void child_output_tests(const std::filesystem::path &self) {
         throw std::runtime_error("child output test directory unexpectedly exists");
     }
 
-    auto finished = [](ChildProcess child) {
+    auto finished = [](ChildProcess child, int expected_exit = 0) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
 
         while (child.alive() && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
 
-        assert(!child.alive() && child.exit_code() == 0);
+        assert(!child.alive() && child.exit_code() == expected_exit);
     };
     auto contents = [](const std::filesystem::path &path) {
         std::ifstream file(path, std::ios::binary);
@@ -372,6 +372,9 @@ void child_output_tests(const std::filesystem::path &self) {
     spec.arguments = {"--capture-exit"};
     finished(ChildProcess::launch(spec));
     assert(contents(spec.output) == "seed\ncaptured");
+    spec.arguments = {"--capture-terminal-259"};
+    finished(ChildProcess::launch(spec), 259);
+    assert(contents(spec.output) == "seed\ncapturedstdout-tailstderr-tail");
     std::filesystem::path sh;
     const char *program_files = std::getenv("ProgramFiles");
 
@@ -420,6 +423,13 @@ bool capture_bounds_tests(const std::filesystem::path &self) {
     }
 
     assert(!completed.timed_out && completed.exit_code == 0 && completed.output == "captured");
+#ifdef _WIN32
+    capture.arguments = {"--capture-terminal-259"};
+    const auto terminal = execute(capture, 5000, 1024);
+    assert(!terminal.timed_out && terminal.exit_code == 259 &&
+           terminal.output == "stdout-tailstderr-tail");
+    capture.arguments = {"--capture-exit"};
+#endif
 
     for (const int timeout : {0, 600001}) {
         bool rejected = false;
@@ -486,6 +496,15 @@ int main(int argc, char **argv) try {
     }
 
 #ifdef _WIN32
+    if (argc == 2 && std::string_view(argv[1]) == "--capture-terminal-259") {
+        // Keep the pipe empty until capture has had a chance to wait for the child.
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        std::cout << "stdout-tail" << std::flush;
+        std::cerr << "stderr-tail" << std::flush;
+
+        return 259;
+    }
+
     if (argc == 2 && std::string_view(argv[1]) == "--console-child") {
         const bool absent = GetConsoleWindow() == nullptr;
         std::cout << "console_absent=" << absent << "\n";
