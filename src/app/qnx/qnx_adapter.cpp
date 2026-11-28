@@ -2,7 +2,7 @@
 
 namespace voyemu {
 // Keep a single strong definition for optimized lookups that address individual entries.
-constinit const std::array<QnxAdapterSpec, 4> qnx_adapter_registry{
+constexpr std::array<QnxAdapterSpec, 4> qnx_adapter_registry{
         QnxAdapterSpec{QnxGuestAdapter::sa8155_qinggan09,
                        "sa8155-qinggan09",
                        QnxGuestPlatform::qinggan09,
