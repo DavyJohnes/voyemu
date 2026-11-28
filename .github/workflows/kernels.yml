@@ -56,7 +56,7 @@ jobs:
             - name: Check the Image against the profile pin
               run: |
                   sha="${{ steps.select.outputs.sha }}"
-                  built=$(jq -er .sha256 .local/build/kernel/work/development-kernel.json)
+                  built=$(cmake -DPIN=kernel-build-sha256 -P src/dev/ci/workflow-pin.cmake)
                   echo "Built Image $built; profile pin $sha"
                   [[ "$built" == "$sha" ]] || { echo "Built Image differs from the profile pin" >&2; exit 1; }
                   image=".local/profiles/common/development-kernel/$sha/Image"

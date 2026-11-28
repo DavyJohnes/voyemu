@@ -139,7 +139,8 @@ jobs:
                   if [[ "$MACOS_ONLY" == true ]]; then
                       hosts=(macos-arm64)
                   else
-                      export JAR="$PWD/$(jq -er .optionalTools.linuxBuild.jdk.directory src/app/toolchain.json)/bin/jar"
+                      jdk_dir=$(cmake -DPIN=linux-jdk-directory -P src/dev/ci/workflow-pin.cmake)
+                      export JAR="$PWD/$jdk_dir/bin/jar"
                       if [[ "$WINDOWS_ONLY" == true ]]; then
                           hosts=(windows-x64)
                       else
