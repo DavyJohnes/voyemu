@@ -1569,9 +1569,24 @@ int main(int argc, char **argv) try {
                 invalid["home_policy"] = "automatic";
                 write_private_json(invalid_input, invalid);
                 const auto rejected = run({"test", "--request", invalid_input.string()});
-                require(rejected.exit_code != 0 &&
-                                Json::parse(rejected.output).at("error").at("code") ==
-                                        "TEST_ARGUMENT",
+                // The process capture combines the API response with structured stderr records.
+                std::istringstream lines(rejected.output);
+                Json refusal;
+
+                for (std::string line; std::getline(lines, line);) {
+                    auto record = Json::parse(line, nullptr, false);
+
+                    if (record.is_object() && record.value("schema", 0) == 1 &&
+                        record.contains("request_id") &&
+                        record.at("request_id") == invalid.at("request_id")) {
+                        refusal = std::move(record);
+                        break;
+                    }
+                }
+
+                require(rejected.exit_code != 0 && refusal.is_object() &&
+                                refusal.at("ok") == false &&
+                                refusal.at("error").at("code") == "TEST_ARGUMENT",
                         "the API did not reject an invalid HOME policy: " + rejected.output);
 
                 const auto started = run({"test", "--request", input.string()});
