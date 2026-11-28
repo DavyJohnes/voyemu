@@ -47,7 +47,7 @@ foreach(TEST IN LISTS TESTS)
     string(REGEX MATCH "^package ([a-z.]+)" PACKAGE "${PACKAGE}")
     set(PACKAGE "${CMAKE_MATCH_1}")
     get_filename_component(NAME "${TEST}" NAME_WE)
-    execute_process(COMMAND "${JAVA}" -Xmx256m -cp "${CLASSPATH}" "${PACKAGE}.${NAME}"
+    execute_process(COMMAND "${JAVA}" -ea -Xmx256m -cp "${CLASSPATH}" "${PACKAGE}.${NAME}"
         TIMEOUT 60 RESULT_VARIABLE RESULT OUTPUT_VARIABLE OUTPUT ERROR_VARIABLE ERROR)
     if(RESULT EQUAL 0)
         message(STATUS "${NAME}: ${OUTPUT}")
