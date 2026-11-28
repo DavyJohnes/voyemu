@@ -109,7 +109,7 @@ ID узлов действуют только внутри одного `observa
 | `session.screenshot`, `vehicle.can.get`, `vehicle.can.model`, `cluster.ipk.history`, `vehicle.mode.history`, `session.logs` с `android`, `anr` или `native` | 1..10000 | `5000` |
 | `vehicle.can.history` | 1..15000 | `5000` |
 | `session.wait` | 1..60000 | `10000` |
-| `session.observe`, `session.watch.start`, `session.watch.read` | 0..60000 | `1000` |
+| `session.observe`, `session.watch.start`, `session.watch.read`, `multimedia.system` | 0..60000 | `1000` |
 
 ## Сеанс
 

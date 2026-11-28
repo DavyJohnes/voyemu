@@ -3528,6 +3528,25 @@ static void lifecycle_ipc_deadlines() {
                 assert(request(endpoint, {{"op", op}}, 90000).at("op") == op);
             }
 
+            for (const char *op : {"test_output_state", "test_output_system", "test_watch_start",
+                                   "test_watch_read", "test_watch_stop"}) {
+                const Json query{{"op", op}, {"timeout_ms", 60000}};
+                assert(request(endpoint, query, 60500).at("op") == op);
+                rejects([&] {
+                    request(endpoint, query, 60501);
+                });
+            }
+
+            const Json incidents{
+                    {"op", "test_output_logs"}, {"source", "incidents"}, {"timeout_ms", 60000}};
+            assert(request(endpoint, incidents, 60500).at("op") == "test_output_logs");
+            rejects([&] {
+                request(endpoint, incidents, 60501);
+            });
+            rejects([&] {
+                request(endpoint, {{"op", "test_output_logs"}, {"source", "android"}}, 30001);
+            });
+
             const auto response = request(endpoint, {{"op", "status"}}, 30000);
             assert(response.at("op") == "status" &&
                    response.at("payload") == std::string(65536, 'x'));

@@ -223,6 +223,10 @@ std::string expand_session_path(std::string value, const std::filesystem::path &
     return value;
 }
 
+namespace {
+constexpr int observation_request_timeout_ms = 60000 + 500;
+}
+
 int request_timeout_limit_ms(std::string_view op) {
     if (op == "android_reboot" || op == "machine_restart") {
         return 180000;
@@ -232,17 +236,27 @@ int request_timeout_limit_ms(std::string_view op) {
         return 90000 + static_cast<int>(qnx_cluster_close_extra().count());
     }
 
+    if (op == "test_output_state" || op == "test_output_system" || op == "test_watch_start" ||
+        op == "test_watch_read" || op == "test_watch_stop") {
+        return observation_request_timeout_ms;
+    }
+
     return op == "media_power" || op == "test_media_power" || op == "media_restart" ? 90000 : 30000;
 }
 
 Json request(const std::filesystem::path &endpoint, const Json &operation, int timeout_ms) {
-    if (timeout_ms < 1 ||
-        timeout_ms > request_timeout_limit_ms(operation.value("op", std::string{}))) {
+    const auto name = operation.value("op", std::string{});
+    const bool incident_read = name == "test_output_logs" && operation.contains("source") &&
+                               operation.at("source") == "incidents";
+    const auto limit = incident_read ? observation_request_timeout_ms
+                                     : request_timeout_limit_ms(name);
+
+    if (timeout_ms < 1 || timeout_ms > limit) {
         throw VoyemuError("IPC_BOUNDS", "timeout out of range");
     }
 
     const ControlTimeout timeout{
-            operation.value("op", std::string{}) == "test_cluster_ui",
+            name == "test_cluster_ui",
             std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms), timeout_ms};
 
     return control_exchange(endpoint, bounded_message(operation), operation, timeout);

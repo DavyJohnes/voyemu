@@ -109,7 +109,7 @@ Session operations need a prepared machine with its pinned dependencies; the ava
 | `session.screenshot`, `vehicle.can.get`, `vehicle.can.model`, `cluster.ipk.history`, `vehicle.mode.history`, `session.logs` with `android`, `anr` or `native` | 1..10000 | `5000` |
 | `vehicle.can.history` | 1..15000 | `5000` |
 | `session.wait` | 1..60000 | `10000` |
-| `session.observe`, `session.watch.start`, `session.watch.read` | 0..60000 | `1000` |
+| `session.observe`, `session.watch.start`, `session.watch.read`, `multimedia.system` | 0..60000 | `1000` |
 
 ## Session
 
