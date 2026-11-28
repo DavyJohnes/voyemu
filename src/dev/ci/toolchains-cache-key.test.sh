@@ -9,7 +9,7 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 mkdir -p src/dev/ci src/app profiles/{common-qinggan-09,common-qinggan-11,common-passion}/components/kernel
 mkdir -p profiles/{synthetic-first,synthetic-second,synthetic-passion}
-cp "$project/src/dev/ci/toolchains.sh" src/dev/ci/
+cp "$project"/src/dev/ci/{toolchains.sh,toolchain-pins.cmake,asset-pin-json.cmake} src/dev/ci/
 printf '{}\n' > src/app/toolchain.json
 printf '{"android_api":28}\n' > profiles/common-qinggan-09/components/kernel/component.json
 printf '{"android_api":30}\n' > profiles/common-qinggan-11/components/kernel/component.json
@@ -20,19 +20,24 @@ other_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 url=https://example.invalid/android.zip
 other_url=https://example.invalid/updated.zip
 profile() {
-    jq -n --arg platform "$2" --arg url "$3" --arg sha "$4" --arg title "$5" \
-        '{platform:$platform,title:$title,android:{url:$url,sha256:$sha,development_kernel:{}}}' \
-        > "profiles/$1/profile.json"
+    printf '{"platform":"%s","title":"%s","android":{"url":"%s","sha256":"%s","development_kernel":{}}}\n' \
+        "$2" "$5" "$3" "$4" > "profiles/$1/profile.json"
 }
 profile synthetic-first qinggan11 "$url" "$sha" first
 profile synthetic-second qinggan11 "$url" "$sha" second
 profile synthetic-passion passion "$other_url" "$sha" passion
 
+mkdir bin
+for tool in cmake dirname shasum; do
+    ln -s "$(command -v "$tool")" "bin/$tool"
+done
 key() {
-    bash src/dev/ci/toolchains.sh --cache-key-suffix "$1"
+    PATH="$work/bin" /bin/bash src/dev/ci/toolchains.sh --cache-key-suffix "$1"
 }
 baseline=$(key kernel-qinggan-11)
-[[ "$baseline" =~ ^-base-[0-9a-f]{64}$ ]]
+encoded=$(printf '{"url":"%s","sha256":"%s"}\n' "$url" "$sha" | shasum -a 256)
+read -r expected _ <<< "$encoded"
+test "$baseline" = "-base-$expected"
 passion=$(key kernel-passion)
 [[ "$passion" =~ ^-base-[0-9a-f]{64}$ && "$passion" != "$baseline" ]]
 api28=$(key kernel-qinggan-09)

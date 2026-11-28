@@ -30,7 +30,7 @@ runs:
                   !.local/toolchains/kernel-host
                   !.local/toolchains/kernel-clang
                   .local/build/kernel/base
-              key: toolchains-${{ inputs.set }}-fixtures-${{ inputs.fixture-inputs }}-${{ runner.os }}-${{ hashFiles('src/app/toolchain.json', 'src/prepare/toolchain.json', 'src/prepare/libraries.json', 'src/app/dependencies.lock.json', 'src/app/platform/component.json', 'src/app/api/component.json', 'src/guest/qnx/component.json', 'profiles/common-*/components/kernel/component.json', 'src/dev/ci/toolchains.sh', '.github/actions/toolchains/action.yml') }}${{ steps.kernel-base.outputs.suffix }}
+              key: toolchains-${{ inputs.set }}-fixtures-${{ inputs.fixture-inputs }}-${{ runner.os }}-${{ hashFiles('src/app/toolchain.json', 'src/prepare/toolchain.json', 'src/prepare/libraries.json', 'src/app/dependencies.lock.json', 'src/app/platform/component.json', 'src/app/api/component.json', 'src/guest/qnx/component.json', 'profiles/common-*/components/kernel/component.json', 'src/dev/ci/toolchains.sh', 'src/dev/ci/toolchain-pins.cmake', 'src/dev/ci/asset-pin-json.cmake', '.github/actions/toolchains/action.yml') }}${{ steps.kernel-base.outputs.suffix }}
         - if: startsWith(inputs.set, 'kernel-')
           uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
           with:

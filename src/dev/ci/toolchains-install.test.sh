@@ -1,0 +1,115 @@
+#!/bin/bash
+set -euo pipefail
+# Exercise the POSIX bootstrap with local downloads, a real digest check and no jq.
+project=$(cd "$(dirname "$0")/../../.." && pwd -P)
+mkdir -p "$project/.local/build/jobs"
+work=$(mktemp -d "$project/.local/build/jobs/toolchains-install.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+mkdir -p bin src/dev/ci src/app/{api,platform} src/guest/qnx src/prepare
+cp "$project"/src/dev/ci/{toolchains.sh,toolchain-pins.cmake,asset-pin-json.cmake} src/dev/ci/
+for tool in cmake dirname mkdir mv rmdir shasum base64; do
+    ln -s "$(command -v "$tool")" "bin/$tool"
+done
+if PATH="$work/bin" command -v jq >/dev/null; then
+    echo "jq unexpectedly available" >&2
+    exit 1
+fi
+
+export CALLS="$work/calls"
+printf 'synthetic archive bytes\n' > payload
+digest=$(shasum -a 256 payload)
+sha=${digest%% *}
+pin() {
+    printf '{"url":"https://fixture.invalid/%s","sha256":"%s"}' "$1" "$sha"
+}
+host_tool() {
+    printf '{"url":"https://fixture.invalid/%s","sha256":"%s","directory":".local/toolchains/%s"}' \
+        "$1" "$sha" "$2"
+}
+host=$(printf '{"zig":%s,"cmake":%s,"ninja":%s,"jdk":%s}' \
+    "$(host_tool zig.tar.xz zig)" "$(host_tool cmake.tar.gz cmake)" \
+    "$(host_tool ninja.zip ninja)" "$(host_tool jdk.tar.gz jdk)")
+sdk=$(printf '{"buildTools":%s,"platform":%s,"ndk":%s,"cmake":%s}' \
+    "$(pin build-tools.zip)" "$(pin platform.zip)" "$(pin ndk.zip)" "$(pin sdk-cmake.zip)")
+printf '{"optionalTools":{"linuxBuild":%s,"macosBuild":%s},"sdk":{"buildTools":"36.1.0","compileSdk":34,"archives":{"linux":%s,"darwin":%s}},"native":{"ndk":"29.0","cmake":"3.22.1"},"signing":{"platform":{"key":%s,"cert":%s}}}\n' \
+    "$host" "$host" "$sdk" "$sdk" "$(pin key)" "$(pin cert)" > src/app/toolchain.json
+printf '{"dependencies":[{"url":"https://fixture.invalid/vendor.zip","archive_sha256":"%s"}]}\n' \
+    "$sha" > src/app/dependencies.lock.json
+printf '{"window_sdl3":%s}\n' "$(pin sdl.tar.gz)" > src/app/platform/component.json
+printf '{"windows_media_http2":{"curl":%s,"nghttp2":%s}}\n' \
+    "$(pin curl.tar.xz)" "$(pin nghttp2.tar.gz)" > src/app/api/component.json
+printf '{"headers":{"fixture":%s}}\n' "$(pin header.h)" > src/guest/qnx/component.json
+printf '[{"url":"https://fixture.invalid/library.jar","sha256":"%s","filename":"library.jar"}]\n' \
+    "$sha" > src/prepare/libraries.json
+
+cat > bin/curl <<'STUB'
+#!/bin/bash
+set -euo pipefail
+printf 'curl %s\n' "$*" >> "$CALLS"
+target=
+while (($#)); do
+    if [[ "$1" == -o ]]; then target=$2; shift; fi
+    shift
+done
+if [[ -n "$target" ]]; then
+    printf 'synthetic archive bytes\n' > "$target"
+else
+    base64 < payload
+fi
+STUB
+cat > bin/tar <<'STUB'
+#!/bin/bash
+printf 'tar %s\n' "$*" >> "$CALLS"
+STUB
+cat > bin/unzip <<'STUB'
+#!/bin/bash
+printf 'unzip %s\n' "$*" >> "$CALLS"
+destination=${!#}
+case "$destination" in
+    */ci-fixture-build-tools) mkdir -p "$destination/build-tools/lib" ;;
+    */ci-fixture-ndk) mkdir -p "$destination/android-ndk-r29/toolchains" ;;
+esac
+STUB
+chmod +x bin/{curl,tar,unzip}
+
+run() {
+    PATH="$work/bin" /bin/bash src/dev/ci/toolchains.sh "$@"
+}
+for set in macos linux; do
+    > "$CALLS"
+    run "$set" true > "$set.log"
+    test -d .local/toolchains/java-sdk/build-tools/36.1.0/lib
+    test -d .local/toolchains/java-sdk/platforms/android-34
+    test -d .local/toolchains/native-sdk/ndk/29.0/toolchains
+    test -f ".local/toolchains/downloads/sources/$sha.zip"
+    test -f ".local/toolchains/downloads/sources/$sha.blob"
+    test -f .local/toolchains/java/libraries/library.jar
+    test -f ".local/toolchains/downloads/native/$sha.blob"
+    grep -Fq -- '--retry 6 --retry-max-time 90 --max-time 60 -o .local/toolchains/java/libraries/library.jar' "$CALLS"
+    grep -Fxq 'tar -xf .local/toolchains/downloads/cmake.tar.gz -C .local/toolchains/cmake --strip-components=1' "$CALLS"
+    grep -Fxq 'unzip -q .local/toolchains/downloads/ninja.zip -d .local/toolchains/ninja' "$CALLS"
+    test ! -e .local/build/tmp/ci-fixture-ndk
+    rm -rf .local
+done
+
+export GITHUB_PATH="$work/github-path" GITHUB_ENV="$work/github-env"
+> "$CALLS"
+run --env macos
+printf '%s\n' "$PWD/.local/toolchains/cmake/CMake.app/Contents/bin" \
+    "$PWD/.local/toolchains/ninja" "$PWD/.local/toolchains/jdk/Contents/Home/bin" | cmp - "$GITHUB_PATH"
+printf 'JAVA_HOME=%s\n' "$PWD/.local/toolchains/jdk/Contents/Home" | cmp - "$GITHUB_ENV"
+test ! -s "$CALLS"
+
+# Invalid late source pins fail before the valid host tools can trigger a download.
+for bad in '{"windows_media_http2":' '{"windows_media_http2":{"curl":{"url":false}}}'; do
+    printf '%s\n' "$bad" > src/app/api/component.json
+    if run linux > rejected 2> error; then
+        echo "Accepted an invalid bootstrap manifest" >&2
+        exit 1
+    fi
+    test ! -s rejected
+    test ! -s "$CALLS"
+    test ! -e .local
+done
+echo "PASS POSIX bootstrap validated every pin before download and installed the fixture inputs without jq"
