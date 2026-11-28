@@ -330,6 +330,76 @@ static void pack_windows_source_tests(const std::filesystem::path &root) {
             });
 }
 
+static void posix_factory_version_transition(const std::filesystem::path &root,
+                                             const Json &catalog) {
+    const bool macos = os::platform_name == "macOS";
+    const std::string section = macos ? "macos_arm64" : "linux_x64",
+                      prefix = macos ? "qnx-host-macos-" : "qnx-host-linux-";
+    const auto toolchains = root / ".local/toolchains",
+               angle = toolchains / "native-sdk/emulator/lib64/gles_angle";
+
+    ensure_private_directory(angle);
+    write_private_json(root / "voyemu", {{"launcher", true}});
+
+    for (const auto *name : {"libEGL", "libGLESv2"}) {
+        write_private_json(angle / (std::string(name) + std::string(os::shared_library_suffix)),
+                           {{"angle", name}});
+    }
+
+    const auto materialize = [&](const Json &recipe, const std::string &archive) {
+        const auto version = recipe.at("version").get<std::string>();
+        const auto component = sha256_bytes(recipe.dump());
+        const auto directory = toolchains /
+                               (prefix + version + "-" + qnx_host_cache_key(component, archive));
+        ensure_private_directory(directory);
+        const auto engine = directory / "qemu-system-aarch64";
+        write_private_json(engine, {{"engine", version}});
+        write_private_json(directory / "qnx-host.json",
+                           {{"schema", 1},
+                            {"recipe", recipe},
+                            {"component_sha256", component},
+                            {"archive_sha256", archive},
+                            {"executable_sha256", sha256_file(engine)}});
+
+        return engine;
+    };
+    const auto &current = catalog.at(section);
+    const auto selected = materialize(
+            current, qnx_host_prebuilt_pin(catalog, section).at("sha256").get<std::string>());
+    const auto bindings = qnx_host_bindings_path(root);
+    const auto current_binding = ensure_qnx_host_bindings(root, true);
+    check(current_binding.at("qnx_qemu") == selected.string(), "fixture engine selection differs");
+
+    // Verify both moving forward and selecting the earlier installed release after rollback.
+    for (const auto *version : {"10.0.0", "99.0.0"}) {
+        auto previous_recipe = current;
+        previous_recipe["version"] = version;
+        const auto previous = materialize(previous_recipe, std::string(64, 'a'));
+        const auto receipt = previous.parent_path() / "qnx-host.json";
+        const auto receipt_sha = sha256_file(receipt);
+        const auto engine_sha = sha256_file(previous);
+        auto prior = current_binding;
+        prior["qnx_qemu"] = previous.string();
+        prior["pins"][0] = {{"path", previous.string()}, {"sha256", engine_sha}};
+        prior["factory"]["component_sha256"] = sha256_bytes(previous_recipe.dump());
+        prior["factory"]["engine_receipt_sha256"] = receipt_sha;
+        write_private_json(bindings, prior);
+        const auto prior_sha = sha256_file(bindings);
+
+        const auto switched = ensure_qnx_host_bindings(root, true);
+        check(switched == current_binding && read_private_json(bindings) == switched,
+              "factory binding did not switch to the selected installed recipe");
+        check(sha256_file(toolchains / ("portable-host-" + prior_sha + ".previous.json")) ==
+                              prior_sha &&
+                      sha256_file(previous) == engine_sha && sha256_file(receipt) == receipt_sha,
+              "factory switch did not preserve the previous receipt and engine");
+        const auto current_identity = cache_file_identity(bindings);
+        check(ensure_qnx_host_bindings(root, true) == switched &&
+                      cache_file_identity(bindings) == current_identity,
+              "repeated recipe selection rewrote the factory binding");
+    }
+}
+
 int main(int argc, char **argv) {
     try {
         const auto &c = qnx_host_catalog();
@@ -379,6 +449,11 @@ int main(int argc, char **argv) {
                 std::filesystem::remove_all(root);
             }
         } cleanup{root};
+
+        if (!os::host_windows) {
+            posix_factory_version_transition(root / "version-transition", c);
+        }
+
         pack_installed_tests(root);
         pack_windows_source_tests(root);
         bool failed = false;

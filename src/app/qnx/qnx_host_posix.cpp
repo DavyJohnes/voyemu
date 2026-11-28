@@ -127,21 +127,18 @@ bool managed_macos_bindings(const std::filesystem::path &root, const Json &value
     const auto receipt_file = qemu.parent_path() / "qnx-host.json";
     factory_file(receipt_file);
     const auto receipt = read_private_json(receipt_file, 128 * 1024);
+    const auto &recipe = receipt.at("recipe");
     const auto component = receipt.value("component_sha256", std::string{});
-    need(sha256_bytes(receipt.at("recipe").dump()) == component,
-         "factory installed recipe identity differs");
+    need(sha256_bytes(recipe.dump()) == component, "factory installed recipe identity differs");
+
+    // The directory belongs to the recorded engine even when the launcher selects another recipe.
+    const auto expected_directory =
+            std::string(factory_engine) + recipe.at("version").get<std::string>() + "-" +
+            qnx_host_cache_key(component, receipt.value("archive_sha256", std::string{}));
     need(value.at("factory") == Json{{"kind", factory_kind},
                                      {"component_sha256", component},
                                      {"engine_receipt_sha256", sha256_file(receipt_file)}} &&
-                 qemu.parent_path().filename() ==
-                         std::string(factory_engine) +
-                                 qnx_host_catalog()
-                                         .at(std::string(factory_recipe))
-                                         .at("version")
-                                         .get<std::string>() +
-                                 "-" +
-                                 qnx_host_cache_key(component,
-                                                    receipt.value("archive_sha256", std::string{})),
+                 qemu.parent_path().filename() == expected_directory,
          "factory marker differs");
 
     factory_file(qemu);
