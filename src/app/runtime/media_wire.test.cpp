@@ -128,9 +128,15 @@ int main() try {
         malicious.feed(Bytes{1, 0, 0, 0, 0});
     });
     MessageStream oversized([](Bytes) {});
-    rejects([&] {
+    try {
         oversized.feed(Bytes{0, 255, 255, 255, 255});
-    });
+        assert(false);
+    } catch (const std::exception &error) {
+        assert(std::string_view(error.what()) ==
+               "MEDIA_PROTO: invalid bounded SDK frame stage=grpc_size "
+               "message_bytes=4294967295");
+    }
+
     assert(touch_request(zero, 0, 0, true) != touch_request(zero, 0, 0, false));
     // A rear screen of another size takes its own coordinates and frames.
     const GuestDisplay rear{2, 1902, 540};
@@ -170,6 +176,21 @@ int main() try {
     rear_change.insert(rear_change.end(), rear_signal.begin(), rear_signal.end());
     const auto rear_event = decode_frame_change(rear_change, rear, handle);
     assert(rear_event && rear_event->width == 317 && rear_event->height == 90);
+    // A well-formed SDK descriptor can still report unexpected geometry. Error
+    // details contain only scalar metadata, even when the inline data is not
+    // valid pixels.
+    Bytes mismatched{10,  14, 8,  1, 18, 2, 8,  1,  24, 238, 14, 32,
+                     155, 4,  40, 2, 34, 6, 83, 69, 67, 82,  69, 84};
+    try {
+        (void)decode_image(mismatched, rear);
+        assert(false);
+    } catch (const std::exception &error) {
+        assert(std::string_view(error.what()) ==
+               "MEDIA_PROTO: invalid bounded SDK frame stage=frame_shape "
+               "width=1902 height=539 "
+               "display=2 format=1 channel=0 rotation=1 pixel_bytes=6");
+    }
+
     std::cout
             << "SDK frame dimensions, fragmented streams, bounded metadata and touch release guards passed\n";
 } catch (const std::exception &error) {

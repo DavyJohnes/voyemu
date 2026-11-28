@@ -20,9 +20,10 @@ void expect(bool condition, const char *reason) {
     }
 }
 
-void expect_failure(const media::Connection &connection, std::string_view reason) {
+void expect_failure(const media::Connection &connection, std::string_view reason,
+                    media::GuestDisplay display = {0, 1920, 720}) {
     try {
-        (void)media::capture_image(connection, {0, 1920, 720}, 3000);
+        (void)media::capture_image(connection, display, 3000);
     } catch (const std::runtime_error &error) {
         expect(std::string_view(error.what()).find(reason) != std::string_view::npos, error.what());
 
@@ -121,6 +122,11 @@ int main(int argc, char **argv) {
         const auto captured = media::capture_image(connection, {0, 1920, 720}, 3000);
         expect(captured.sequence == 0, "unary screenshot sequence differs");
         expect_pixels(captured, 29);
+        // The SDK can preserve its aspect ratio inside a differently sized request.
+        expect_failure(connection,
+                       "stage=frame_shape width=1440 height=540 display=0 format=1 channel=0 "
+                       "rotation=unknown pixel_bytes=3110400 grpc_status=0",
+                       {0, 1902, 540});
         pixels[2] = std::byte{67};
         publish(73);
         expect(second_ready.wait_for(4s) == std::future_status::ready,

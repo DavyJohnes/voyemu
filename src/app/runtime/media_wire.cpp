@@ -10,8 +10,8 @@
 
 namespace voyemu::media {
 namespace {
-[[noreturn]] void invalid() {
-    throw VoyemuError("MEDIA_PROTO", "invalid bounded SDK frame");
+[[noreturn]] void invalid(std::string_view detail = "stage=protobuf") {
+    throw VoyemuError("MEDIA_PROTO", "invalid bounded SDK frame " + std::string(detail));
 }
 
 void varint(Bytes &result, std::uint64_t value) {
@@ -109,6 +109,47 @@ private:
     std::size_t offset_{};
 };
 
+// Read only the coarse orientation for an error report. Ignore raw sensor axes.
+std::string rotation_text(std::optional<std::span<const std::uint8_t>> descriptor) {
+    if (!descriptor || descriptor->size() > 128) {
+        return "unknown";
+    }
+
+    try {
+        Reader rotation(*descriptor);
+        std::optional<std::uint64_t> value;
+
+        while (rotation.remaining()) {
+            const auto tag = rotation.number();
+            const auto field = tag >> 3;
+            const auto wire = unsigned(tag & 7);
+
+            if (!field) {
+                return "unknown";
+            }
+
+            if (field != 1) {
+                rotation.skip(wire);
+                continue;
+            }
+
+            if (wire != 0 || value) {
+                return "unknown";
+            }
+
+            value = rotation.number();
+
+            if (*value > 3) {
+                return "unknown";
+            }
+        }
+
+        return std::to_string(value.value_or(0));
+    } catch (const VoyemuError &) {
+        return "unknown";
+    }
+}
+
 // An emulator display number of a profile screen whose frame stays within the bound.
 void target(GuestDisplay display) {
     if (display.id > 10 || display.width == 0 || display.height == 0 || display.width > 4096 ||
@@ -137,7 +178,7 @@ static Bytes request_image(GuestDisplay display, std::string_view shared_handle)
         if (!shared_handle.starts_with("file:///") || shared_handle.size() > 4096 ||
             shared_handle.find_first_of("\r\n") != std::string_view::npos ||
             shared_handle.find('\0') != std::string_view::npos) {
-            invalid();
+            invalid("stage=request");
         }
 
         Bytes transport;
@@ -157,7 +198,7 @@ Bytes image_request(GuestDisplay display, std::string_view shared_handle) {
 // The signal only reports changes; displayed captures keep the screen size.
 Bytes frame_change_request(GuestDisplay display, std::string_view shared_handle) {
     if (shared_handle.empty()) {
-        invalid();
+        invalid("stage=request");
     }
 
     target(display);
@@ -198,7 +239,7 @@ Bytes key_request(std::string_view key, bool text) {
 
 Bytes grpc_message(std::span<const std::uint8_t> body) {
     if (body.size() > maximum_message) {
-        invalid();
+        invalid("stage=request");
     }
 
     Bytes result(5);
@@ -227,6 +268,15 @@ static std::optional<Image> decode_frame(Bytes storage, GuestDisplay expected,
     unsigned format = 0, seen = 0, channel = 0;
     std::string returned_handle;
     std::span<const std::uint8_t> pixels;
+    std::optional<std::span<const std::uint8_t>> rotation;
+
+    const auto reject_frame = [&](std::string_view stage) {
+        invalid("stage=" + std::string(stage) + " width=" + std::to_string(image.width) +
+                " height=" + std::to_string(image.height) +
+                " display=" + std::to_string(image.display) + " format=" + std::to_string(format) +
+                " channel=" + std::to_string(channel) + " rotation=" + rotation_text(rotation) +
+                " pixel_bytes=" + std::to_string(pixels.size()));
+    };
     Reader message(storage);
 
     while (message.remaining()) {
@@ -283,6 +333,10 @@ static std::optional<Image> decode_frame(Bytes storage, GuestDisplay expected,
                     if (number == 5) {
                         image.display = value;
                     }
+                } else if (number == 2 && kind == 2) {
+                    const auto value = descriptor.data();
+                    rotation = (descriptor_seen & (1u << 2)) ? std::nullopt : std::optional(value);
+                    descriptor_seen |= 1u << 2;
                 } else if (number == 6) {
                     if (kind != 2 || (descriptor_seen & (1u << 6))) {
                         invalid();
@@ -370,13 +424,13 @@ static std::optional<Image> decode_frame(Bytes storage, GuestDisplay expected,
 
     if (image.width != size.width || image.height != size.height || image.display != expected.id ||
         format != 1) {
-        invalid();
+        reject_frame("frame_shape");
     }
 
     if (!handle.empty()) {
         if (channel != 1 || returned_handle != handle || !pixels.empty() ||
             (!metadata_only && mapped.size() != expected.pixel_bytes())) {
-            invalid();
+            reject_frame("frame_storage");
         }
 
         // The caller performs unary requests serially: this owned copy completes before the next
@@ -388,7 +442,7 @@ static std::optional<Image> decode_frame(Bytes storage, GuestDisplay expected,
         image.pixel_offset = 0;
     } else {
         if (channel != 0 || pixels.size() != expected.pixel_bytes()) {
-            invalid();
+            reject_frame("frame_storage");
         }
 
         image.pixel_offset = static_cast<std::size_t>(pixels.data() - storage.data());
@@ -457,7 +511,7 @@ void MessageStream::feed(std::span<const std::uint8_t> data) {
             }
 
             if (header_[0] != 0) {
-                invalid();
+                invalid("stage=grpc_encoding compression_flag=" + std::to_string(header_[0]));
             }
 
             std::uint32_t length = 0;
@@ -467,7 +521,7 @@ void MessageStream::feed(std::span<const std::uint8_t> data) {
             }
 
             if (length > maximum_message) {
-                invalid();
+                invalid("stage=grpc_size message_bytes=" + std::to_string(length));
             }
 
             body_.resize(length);

@@ -54,7 +54,7 @@ struct Transfer {
 size_t receive(char *data, size_t size, size_t count, void *opaque) {
     auto &state = *static_cast<Transfer *>(opaque);
 
-    if (size && count > SIZE_MAX / size) {
+    if (!state.error.empty() || (size && count > SIZE_MAX / size)) {
         return 0;
     }
 
@@ -63,7 +63,9 @@ size_t receive(char *data, size_t size, size_t count, void *opaque) {
 
         return size * count;
     } catch (const std::exception &error) {
-        state.error = error.what();
+        if (state.error.empty()) {
+            state.error = error.what();
+        }
 
         return 0;
     }
@@ -173,6 +175,11 @@ void perform(const Connection &connection, std::string_view method,
     }
 
     if (!state.error.empty()) {
+        if (method == "getScreenshot" && message_code(state.error) == "MEDIA_PROTO") {
+            const auto status = state.grpc_status ? std::to_string(*state.grpc_status) : "unknown";
+            throw std::runtime_error(state.error + " grpc_status=" + status);
+        }
+
         throw std::runtime_error(state.error);
     }
 
@@ -430,8 +437,23 @@ Image capture_image(const Connection &connection, GuestDisplay display, int time
     std::optional<Image> image;
     unsigned received = 0;
     Transfer transfer([&](Bytes value) {
+        if (!transfer.error.empty()) {
+            throw std::runtime_error(transfer.error);
+        }
+
         ++received;
-        image = decode_image(std::move(value), display);
+
+        try {
+            image = decode_image(std::move(value), display);
+        } catch (const VoyemuError &error) {
+            if (error.code() != "MEDIA_PROTO") {
+                throw;
+            }
+
+            // A bounded, complete message can be rejected while still reading its
+            // gRPC trailer.
+            transfer.error = error.what();
+        }
     });
     perform(connection, "getScreenshot", image_request(display), transfer, false, nullptr,
             timeout_ms);
