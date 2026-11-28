@@ -48,6 +48,7 @@ std::string embedded_profile_gauge_observer(std::string_view id);
 // Whether a profile definition or a machine launch record declares this platform and board; a
 // record without a platform declares none.
 bool record_declares(const Json &record, ProfilePlatform platform, ProfileBoard board);
-// Declared patch dependencies only; component build recipes are a separate graph.
+// Read-only patch declaration and dependency report for check. Build validates the recipe
+// contents and input bytes.
 Json declared_patch_plan(const Json &definition);
 } // namespace voyemu

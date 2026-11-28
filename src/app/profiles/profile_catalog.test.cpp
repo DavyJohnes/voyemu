@@ -666,12 +666,64 @@ static void verify_profile_target_hosts() {
     }
 }
 
+static void verify_startup_volume_patch_plan() {
+    const auto *patch = "api30-startup-volume";
+    const auto *input = "android:/system/framework/services.jar";
+    const Json expected{{"id", patch}, {"type", "jar"}, {"dependencies", Json::array({input})}};
+
+    for (const auto *profile :
+         {"free-11-chinese-20250710-6.11.1", "free-11-russian-20260318-rc1"}) {
+        const auto plan = declared_patch_plan(embedded_profile(profile).at("definition"));
+        const auto &nodes = plan.at("patches");
+        check(std::count(nodes.begin(), nodes.end(), expected) == 1 && plan.at("schema") == 1 &&
+                      plan.at("scope") == "declared-patch-dependencies" &&
+                      plan.at("executable") == false,
+              "startup volume exposes one non-executable JAR dependency on services.jar");
+    }
+
+    // Isolate the actual declaration so an unrelated JAR cannot justify a negative case.
+    auto definition = embedded_profile("free-11-chinese-20250710-6.11.1").at("definition");
+    const auto declaration = definition.at("patches").at(patch);
+    definition["patches"] = {{patch, declaration}};
+    const auto rejected = [](const Json &candidate) {
+        try {
+            (void)declared_patch_plan(candidate);
+        } catch (const VoyemuError &error) {
+            return error.code() == "PREPARATION_SCHEMA";
+        }
+
+        return false;
+    };
+    auto wrong_input = definition;
+    wrong_input["patches"][patch]["input"] = "android:/system/framework/framework.jar";
+    check(rejected(wrong_input), "startup volume requires its exact services.jar declaration");
+    auto wrong_steps = definition;
+    wrong_steps["patches"][patch]["steps"].push_back("api30-audio-consumer.json");
+    check(rejected(wrong_steps), "startup volume rejects a different recipe sequence");
+    auto wrong_id = definition;
+    wrong_id["patches"] = {{"unregistered-jar", declaration}};
+    check(rejected(wrong_id), "the known recipe does not register arbitrary JAR ids");
+    auto wrong_type = definition;
+    wrong_type["patches"][patch]["type"] = "zip";
+    check(rejected(wrong_type), "unknown patch types still fail");
+    auto wrong_platform = definition;
+    wrong_platform["platform"] = "passion";
+    check(rejected(wrong_platform), "startup volume requires the qinggan11 platform");
+    auto wrong_board = definition;
+    wrong_board["board"] = "nxp";
+    check(rejected(wrong_board), "startup volume requires the SA8155 board");
+    auto wrong_api = definition;
+    wrong_api["android"]["package"] = "system-images;android-28;default;arm64-v8a";
+    check(rejected(wrong_api), "startup volume requires API 30");
+}
+
 int main(int argc, char **argv) {
     try {
         verify_profile_pair_unit();
         verify_profile_properties();
         verify_profile_target_hosts();
         verify_can_model_binding();
+        verify_startup_volume_patch_plan();
 
         if (argc == 4 && std::string_view(argv[1]) == "--profile-parity") {
             verify_profile_pair(argv[2], argv[3]);
