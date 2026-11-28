@@ -3830,7 +3830,7 @@ static void control_server_concurrency() {
     unsigned entered = 0;
     bool released = false;
     auto handler = [&](const Json &input) {
-        if (input.at("op") == "test_watch_read" || input.at("op") == "blocked") {
+        if (input.value("fixture_hold", false)) {
             std::unique_lock lock(mutex);
             ++entered;
             changed.notify_all();
@@ -3846,10 +3846,19 @@ static void control_server_concurrency() {
         std::thread serving([&] {
             server.serve(stopped);
         });
+        const auto hold = [&](Json query) {
+            query["fixture_hold"] = true;
+
+            return std::async(std::launch::async, [&, query = std::move(query)] {
+                return request(endpoint, query, 5000);
+            });
+        };
+        const Json watch{{"op", "test_watch_read"}, {"timeout_ms", 0}};
+        const Json incident_default{{"op", "test_output_logs"}, {"source", "incidents"}};
+        const Json incident_wait{
+                {"op", "test_output_logs"}, {"source", "incidents"}, {"timeout_ms", 1}};
         std::vector<std::future<Json>> readers;
-        readers.push_back(std::async(std::launch::async, [&] {
-            return request(endpoint, {{"op", "test_watch_read"}}, 5000);
-        }));
+        readers.push_back(hold({{"op", "test_watch_read"}}));
         bool first = false;
         {
             std::unique_lock lock(mutex);
@@ -3866,10 +3875,8 @@ static void control_server_concurrency() {
         if (first && independent) {
             assert(quick.get().at("ok") == true);
 
-            for (unsigned i = 1; i < 4; ++i) {
-                readers.push_back(std::async(std::launch::async, [&] {
-                    return request(endpoint, {{"op", "test_watch_read"}}, 5000);
-                }));
+            for (const auto &query : {watch, incident_default, incident_wait}) {
+                readers.push_back(hold(query));
             }
 
             bool full = false;
@@ -3880,15 +3887,26 @@ static void control_server_concurrency() {
                 });
             }
             assert(full);
-            const auto excess = request(endpoint, {{"op", "test_watch_read"}}, 2000);
-            assert(excess.at("ok") == false && excess.at("error").get<std::string>().find(
-                                                       "watch reader limit") != std::string::npos);
-            assert(request(endpoint, {{"op", "status"}}, 2000).at("ok") == true);
+
+            for (const auto &query : {watch, incident_default, incident_wait}) {
+                const auto excess = request(endpoint, query, 2000);
+                assert(excess.at("ok") == false &&
+                       excess.at("error") == "IPC_BUSY: watch reader limit");
+            }
+
+            const Json incident_snapshot{
+                    {"op", "test_output_logs"}, {"source", "incidents"}, {"timeout_ms", 0}};
+            const Json native_snapshot{{"op", "test_output_logs"}, {"source", "native"}};
+            assert(request(endpoint, incident_snapshot, 2000).at("ok") == true);
+            assert(request(endpoint, native_snapshot, 2000).at("ok") == true);
+
+            for (const char *op : {"status", "test_output_state", "test_output_system",
+                                   "test_watch_start", "test_watch_stop"}) {
+                assert(request(endpoint, {{"op", op}}, 2000).at("ok") == true);
+            }
 
             for (unsigned i = 4; i < 16; ++i) {
-                readers.push_back(std::async(std::launch::async, [&] {
-                    return request(endpoint, {{"op", "blocked"}}, 5000);
-                }));
+                readers.push_back(hold({{"op", "blocked"}}));
                 std::unique_lock lock(mutex);
                 assert(changed.wait_for(lock, std::chrono::seconds(2), [&] {
                     return entered == i + 1;

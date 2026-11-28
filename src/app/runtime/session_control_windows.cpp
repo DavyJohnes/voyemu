@@ -536,27 +536,8 @@ void ControlServer::serve(std::atomic<bool> &stop) {
                             const auto input = Json::parse(pipe_read(channel, 2000));
                             limit = response_limit(input);
 
-                            if (input.value("op", std::string{}) == "test_cluster_ui") {
-                                cluster_deadline =
-                                        std::chrono::steady_clock::now() +
-                                        std::chrono::milliseconds(cluster_ui_timeout(input));
-                            }
-
-                            if (input.value("op", std::string{}) == "test_watch_read" ||
-                                (input.value("op", std::string{}) == "test_output_logs" &&
-                                 input.value("source", std::string{}) == "incidents" &&
-                                 input.value("timeout_ms", 1000) > 0)) {
-                                auto count = watch_readers.load();
-
-                                while (count < 4 &&
-                                       !watch_readers.compare_exchange_weak(count, count + 1)) {}
-
-                                if (count >= 4) {
-                                    throw VoyemuError("IPC_BUSY", "watch reader limit");
-                                }
-
-                                watching = true;
-                            }
+                            cluster_deadline = control_response_deadline(input);
+                            watching = admit_watch_reader(input, watch_readers);
 
                             // A cluster capture never returned and every later request went
                             // unanswered too, so the accept loop alone cannot show whether

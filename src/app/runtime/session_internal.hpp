@@ -111,6 +111,9 @@ std::size_t response_limit(const Json &operation);
 std::filesystem::path session_sdk_registration_directory(const std::filesystem::path &directory,
                                                          bool diagnostic_native);
 using ClusterDeadline = std::chrono::steady_clock::time_point;
+ClusterDeadline control_response_deadline(const Json &operation);
+// Returns true when the transport must release a shared reader slot after completing the reply.
+bool admit_watch_reader(const Json &operation, std::atomic<unsigned> &readers);
 int cluster_remaining(ClusterDeadline deadline);
 std::string bounded_message(const Json &value, std::size_t limit = maximum_message);
 // The deadline of one control request; a cluster observation spends one absolute deadline across

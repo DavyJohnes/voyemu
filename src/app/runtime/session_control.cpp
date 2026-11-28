@@ -4,6 +4,13 @@
 
 namespace voyemu {
 using namespace session_detail;
+namespace {
+bool incident_log_request(const Json &operation, std::string_view name) {
+    return name == "test_output_logs" && operation.contains("source") &&
+           operation.at("source") == "incidents";
+}
+} // namespace
+
 namespace session_detail {
 int cluster_ui_timeout(const Json &operation) {
     if (!operation.contains("timeout_ms")) {
@@ -17,6 +24,35 @@ int cluster_ui_timeout(const Json &operation) {
     }
 
     return value.get<int>();
+}
+
+ClusterDeadline control_response_deadline(const Json &operation) {
+    if (operation.value("op", std::string{}) != "test_cluster_ui") {
+        return ClusterDeadline::max();
+    }
+
+    return std::chrono::steady_clock::now() +
+           std::chrono::milliseconds(cluster_ui_timeout(operation));
+}
+
+bool admit_watch_reader(const Json &operation, std::atomic<unsigned> &readers) {
+    const auto name = operation.value("op", std::string{});
+    const bool needs_slot = name == "test_watch_read" || (incident_log_request(operation, name) &&
+                                                          operation.value("timeout_ms", 1000) > 0);
+
+    if (!needs_slot) {
+        return false;
+    }
+
+    auto count = readers.load();
+
+    while (count < 4 && !readers.compare_exchange_weak(count, count + 1)) {}
+
+    if (count >= 4) {
+        throw VoyemuError("IPC_BUSY", "watch reader limit");
+    }
+
+    return true;
 }
 
 std::size_t response_limit(const Json &operation) {
@@ -246,10 +282,8 @@ int request_timeout_limit_ms(std::string_view op) {
 
 Json request(const std::filesystem::path &endpoint, const Json &operation, int timeout_ms) {
     const auto name = operation.value("op", std::string{});
-    const bool incident_read = name == "test_output_logs" && operation.contains("source") &&
-                               operation.at("source") == "incidents";
-    const auto limit = incident_read ? observation_request_timeout_ms
-                                     : request_timeout_limit_ms(name);
+    const auto limit = incident_log_request(operation, name) ? observation_request_timeout_ms
+                                                             : request_timeout_limit_ms(name);
 
     if (timeout_ms < 1 || timeout_ms > limit) {
         throw VoyemuError("IPC_BOUNDS", "timeout out of range");
