@@ -522,7 +522,29 @@ Json Api::dispatch_observe(const std::string &op, const Json &request, Clock::ti
 
         const auto path = root_ / ".local/build/automation/operations" / (id + ".json");
 
-        if (admitted && !std::filesystem::exists(path) && !std::filesystem::is_symlink(path)) {
+        const bool mirror_absent = !std::filesystem::exists(path) &&
+                                   !std::filesystem::is_symlink(path);
+
+        if (mirror_absent && !by_request && std::filesystem::exists(admissions)) {
+            AdmissionStore store(admissions, false);
+            const auto session_sha256 = admission_session_sha256(request);
+
+            if (request.contains("session")) {
+                admitted = store.lookup_unpublished(id, admission_scope(request), session_sha256);
+            }
+
+            if (!admitted && request.contains("profile")) {
+                admitted = store.lookup_unpublished(id, "profile:" + profile(request),
+                                                    session_sha256);
+            }
+
+            if (admitted &&
+                (!admitted->response || terminal_outcome(*admitted->response) != "not_started")) {
+                admitted.reset();
+            }
+        }
+
+        if (admitted && mirror_absent) {
             Json record{{"operation_id", id}, {"status", admitted->status}};
 
             if (admitted->response) {

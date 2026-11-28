@@ -3602,6 +3602,62 @@ int main(int argc, char **argv) try {
 
         write_private_json(mirror_path, mirror);
     }
+
+    for (const bool session_scoped : {true, false}) {
+        auto update = request(session_scoped ? "vehicle.set" : "session.start");
+
+        if (session_scoped) {
+            update["expected_revision"] = session.handle({{"op", "status"}}).at("revision");
+            update["values"] = {{"speed", 90}};
+        } else {
+            update.erase("session");
+        }
+
+        const auto scope = session_scoped ? "session:" + id : "profile:" + name;
+        const auto key = sha256_bytes(Json::array({scope, update.at("request_id")}).dump());
+        const auto operation_id = key.substr(0, 32);
+        const auto mirror = root / ".local/build/automation/operations" / (operation_id + ".json");
+        auto blocked = mirror;
+        blocked += ".pending";
+        assert(std::filesystem::create_directory(blocked));
+        const auto before = calls, before_creates = creates;
+
+        const auto response = api.call(update);
+        assert(response.at("ok") == false && response.at("operation_id") == operation_id);
+        assert(response.at("error").at("outcome") == "not_started" && calls == before);
+        assert(!std::filesystem::exists(mirror));
+        auto by_request = request("operation.get");
+
+        if (!session_scoped) {
+            by_request.erase("session");
+        }
+
+        by_request["target"] = {{"request_id", update.at("request_id")}};
+        const auto scoped = api.call(by_request).at("result");
+        assert(scoped.at("status") == "terminal" && scoped.at("outcome") == "not_started");
+        assert(scoped.at("response") == response && api.call(update) == response);
+        auto by_operation = by_request;
+        by_operation["target"] = {{"operation_id", operation_id}};
+        const auto direct = api.call(by_operation);
+        assert(direct.at("ok") == true && direct.at("result") == scoped);
+
+        auto foreign = by_operation;
+        foreign["profile"] = "other-fixture-profile";
+        assert(api.call(foreign).at("ok") == false);
+
+        if (session_scoped) {
+            foreign = by_operation;
+            foreign["session"]["ownership_id"] = random_token();
+            assert(api.call(foreign).at("ok") == false);
+            foreign["session"]["id"] = random_token();
+            foreign["session"]["ownership_id"] = owner;
+            assert(api.call(foreign).at("ok") == false);
+        }
+
+        assert(calls == before && creates == before_creates && !std::filesystem::exists(mirror));
+        assert(std::filesystem::remove(blocked));
+    }
+
     {
         bool admission_recovered = false, mirror_recovered = false;
 

@@ -40,7 +40,8 @@ void atomic_state(Reservation &reservation, const Json &state) {
 }
 
 AdmissionResult existing(Reservation &lock, const std::string &name,
-                         const std::optional<std::string> &expected) {
+                         const std::optional<std::string> &expected,
+                         std::optional<std::string_view> session_sha256 = {}) {
     AdmissionResult result{false, name.substr(0, 32), "unknown", std::nullopt, {}, {}};
     auto raw = lock.read_reservation();
     Json reservation;
@@ -58,6 +59,10 @@ AdmissionResult existing(Reservation &lock, const std::string &name,
 
     if (expected && reservation["digest"] != *expected) {
         throw VoyemuError("REQUEST_CONFLICT", "request_id already used with a different payload");
+    }
+
+    if (session_sha256 && reservation.value("session_sha256", Json("")) != *session_sha256) {
+        return result;
     }
 
     result.request_sha256 = reservation["digest"].get<std::string>();
@@ -97,7 +102,7 @@ AdmissionStore::AdmissionStore(std::filesystem::path directory, bool create)
 }
 
 AdmissionResult AdmissionStore::begin(const std::string &scope, const std::string &request_id,
-                                      const Json &payload) {
+                                      const Json &payload, std::string_view session_sha256) {
     auto name = key(scope, request_id);
     auto canonical = payload.dump();
 
@@ -112,7 +117,13 @@ AdmissionResult AdmissionStore::begin(const std::string &scope, const std::strin
         return existing(lock, name, hash);
     }
 
-    lock.write_reservation(Json{{"version", 1}, {"digest", hash}}.dump());
+    Json reservation{{"version", 1}, {"digest", hash}};
+
+    if (!session_sha256.empty()) {
+        reservation["session_sha256"] = session_sha256;
+    }
+
+    lock.write_reservation(reservation.dump());
     atomic_state(
             lock,
             Json{{"operation_id", name.substr(0, 32)}, {"digest", hash}, {"status", "pending"}});
@@ -136,6 +147,70 @@ std::optional<AdmissionResult> AdmissionStore::lookup(const std::string &scope,
     Reservation lock(directory_, name, false);
 
     return existing(lock, name, std::nullopt);
+}
+
+void AdmissionStore::index_unpublished(const std::string &scope, const std::string &request_id) {
+    const auto name = "unpublished-" + key(scope, request_id).substr(0, 32);
+    Reservation index(directory_, name, true);
+    const auto binding = Json{{"scope", scope}, {"request_id", request_id}}.dump();
+
+    if (index.created()) {
+        index.write_reservation(binding);
+    } else if (index.read_reservation() != binding) {
+        fail();
+    }
+}
+
+std::optional<AdmissionResult> AdmissionStore::lookup_unpublished(std::string_view operation_id,
+                                                                  const std::string &scope,
+                                                                  std::string_view session_sha256) {
+    if (operation_id.size() != 32 ||
+        operation_id.find_first_not_of("0123456789abcdef") != std::string_view::npos) {
+        return std::nullopt;
+    }
+
+    const auto index_name = "unpublished-" + std::string(operation_id);
+
+    if (!admission::reservation_exists(directory_, index_name)) {
+        return std::nullopt;
+    }
+
+    const auto binding = [&] {
+        Reservation index(directory_, index_name, false);
+
+        return Json::parse(index.read_reservation(), nullptr, false);
+    }();
+
+    if (!binding.is_object() || binding.value("scope", Json()) != scope ||
+        !binding.value("request_id", Json()).is_string()) {
+        return std::nullopt;
+    }
+
+    const auto request_id = binding.at("request_id").get<std::string>();
+    const auto name = key(scope, request_id);
+
+    if (!name.starts_with(operation_id) || !admission::reservation_exists(directory_, name)) {
+        return std::nullopt;
+    }
+
+    Reservation lock(directory_, name, false);
+    auto result = existing(lock, name, std::nullopt, session_sha256);
+
+    if (!result.response || !result.response->is_object()) {
+        return std::nullopt;
+    }
+
+    const auto &response = *result.response;
+    const auto schema = response.value("schema", Json());
+
+    if (!schema.is_number_integer() || schema != 1 ||
+        response.value("operation_id", Json()) != operation_id ||
+        response.value("request_id", Json()) != request_id ||
+        response.value("ok", Json()) != false) {
+        return std::nullopt;
+    }
+
+    return result;
 }
 
 void AdmissionStore::complete(const std::string &scope, const std::string &request_id,

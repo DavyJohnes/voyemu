@@ -82,6 +82,7 @@ void validate_sources(const Json &request);
 std::string terminal_outcome(const Json &response);
 Json error(const std::exception_ptr &failure, bool contacted = false, bool dispatched = false);
 std::string admission_scope(const Json &request);
+std::string admission_session_sha256(const Json &request);
 bool owned_wheel_lease_held(const std::filesystem::path &path);
 bool matching_wheel_writer(const std::filesystem::path &root,
                            const std::filesystem::path &directory, const Json &request);

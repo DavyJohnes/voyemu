@@ -282,6 +282,18 @@ std::string admission_scope(const Json &request) {
     return "profile:" + profile(request);
 }
 
+std::string admission_session_sha256(const Json &request) {
+    const auto session = request.find("session");
+
+    if (session == request.end() || !session->is_object()) {
+        return {};
+    }
+
+    return sha256_bytes(Json::array({request.value("profile", Json()), session->value("id", Json()),
+                                     session->value("ownership_id", Json())})
+                                .dump());
+}
+
 bool owned_wheel_lease_held(const std::filesystem::path &path) {
     LogFile before(path);
     const auto private_mode = std::filesystem::perms::owner_read |
@@ -1508,7 +1520,8 @@ Json Api::call(const Json &supplied) {
             scope = admission_scope(request);
             admission =
                     std::make_unique<AdmissionStore>(root_ / ".local/build/automation/admissions");
-            auto state = admission->begin(scope, request_id, supplied);
+            auto state = admission->begin(scope, request_id, supplied,
+                                          admission_session_sha256(request));
             response["operation_id"] = state.operation_id;
 
             if (!state.admitted) {
@@ -1595,7 +1608,19 @@ Json Api::call(const Json &supplied) {
                 operation_record_sha256 = sha256_bytes(pending.dump());
             }
 
-            write_private_json(operation_path, pending);
+            try {
+                write_private_json(operation_path, pending);
+            } catch (...) {
+                if (admitted) {
+                    try {
+                        admission->index_unpublished(scope, request_id);
+                    } catch (...) {
+                        // Ignored: a failed index must not discard the scoped admission reply.
+                    }
+                }
+
+                throw;
+            }
 
             // Admission receipts remain recoverable even when the execution writer is busy.
             if (recorded(op)) {
