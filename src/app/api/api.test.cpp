@@ -3446,6 +3446,55 @@ int main(int argc, char **argv) try {
         assert(large_api.call(large_patch) == large_response && calls == large_calls);
     }
     {
+        const auto saturation = [](const char *message) {
+            return Json{{"ok", false}, {"error", message}};
+        };
+        const auto connection_limit = saturation("IPC_BUSY: active connection limit");
+        const auto reader_limit = saturation("IPC_BUSY: watch reader limit");
+        bool foreign_reply = false;
+        unsigned power_requests = 0;
+        api::Transports saturated = transport;
+        saturated.control = [&](const auto &, const Json &operation, int) {
+            if (operation.at("op") == "test_watch_read") {
+                return reader_limit;
+            }
+
+            assert(operation.at("op") == "test_media_power");
+            ++power_requests;
+            auto response = connection_limit;
+
+            if (foreign_reply) {
+                response["session_id"] = random_token();
+            }
+
+            return response;
+        };
+        api::Api saturated_api(root, "unused-cli", saturated);
+        auto power = request("multimedia.power");
+        power["enabled"] = true;
+        const auto rejected = saturated_api.call(power);
+        auto watch = request("session.watch.read");
+        watch["watch_id"] = "watch";
+        watch["epoch"] = "epoch";
+        watch["cursor"] = "cursor";
+        const auto paused = saturated_api.call(watch);
+
+        for (const auto *response : {&rejected, &paused}) {
+            const auto &failure = response->at("error");
+            assert(response->at("ok") == false && failure.at("code") == "IPC_BUSY" &&
+                   failure.at("outcome") == "not_started" && failure.at("retryable") == true);
+        }
+
+        verify_terminal(saturated_api, power, rejected, "not_started");
+        assert(saturated_api.call(power) == rejected && power_requests == 1);
+
+        foreign_reply = true;
+        power["request_id"] = random_token();
+        const auto unverified = saturated_api.call(power).at("error");
+        assert(unverified.at("code") == "ANDROID_POWER_UNKNOWN" &&
+               unverified.at("outcome") == "unknown" && unverified.at("retryable") == false);
+    }
+    {
         // A failure without its own CODE after the action was dispatched has an unknown outcome,
         // and a malformed supervisor response is a protocol failure, not a client argument.
         for (const std::string failure : {"filesystem", "malformed", "malformed-read"}) {

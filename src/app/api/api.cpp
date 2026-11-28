@@ -196,11 +196,11 @@ Json error(const std::exception_ptr &failure, bool contacted, bool dispatched) {
                             code == "CAN_TIMEOUT_UNKNOWN" || code == "CAN_TIMEOUT";
     // The _UNKNOWN suffix is the only unknown-outcome classification.
     const bool unknown = code.ends_with("_UNKNOWN");
-    Json result = {
-            {"code", code},
-            {"message", message},
-            {"retryable", code == "TEST_BUSY" || code == "CLUSTER_UI_NOT_READY" || tree_retry},
-            {"outcome", unknown ? "unknown" : "not_started"}};
+    Json result = {{"code", code},
+                   {"message", message},
+                   {"retryable", code == "TEST_BUSY" || code == "IPC_BUSY" ||
+                                         code == "CLUSTER_UI_NOT_READY" || tree_retry},
+                   {"outcome", unknown ? "unknown" : "not_started"}};
 
     if (details) {
         result["details"] = *details;
@@ -1348,6 +1348,19 @@ Json Api::control(const Json &request, const Json &operation, bool mutation, int
         }
 
         auto response = transports_.control(endpoint, op, timeout_ms);
+
+        // The transport rejects a saturated request before the session handler can add its epoch.
+        if (response.is_object() && response.size() == 2 && response.contains("ok") &&
+            response.at("ok") == false && response.contains("error")) {
+            const auto &rejection = response.at("error");
+
+            if (rejection == "IPC_BUSY: active connection limit" ||
+                rejection == "IPC_BUSY: watch reader limit") {
+                constexpr std::string_view prefix = "IPC_BUSY: ";
+                throw VoyemuError("IPC_BUSY",
+                                  rejection.get_ref<const std::string &>().substr(prefix.size()));
+            }
+        }
 
         if (response.value("session_id", std::string{}) !=
             record.at("session_id").get<std::string>()) {

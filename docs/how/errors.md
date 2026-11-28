@@ -29,6 +29,7 @@ A code that ends with `_UNKNOWN` means the effect of the operation is unknown: t
 | Code | Situation |
 | --- | --- |
 | `TEST_BUSY` | Another automation writer or screenshot is active |
+| `IPC_BUSY` | The supervisor reached its limit of active connections or waiting readers and rejected the request before dispatch |
 | `CLUSTER_UI_NOT_READY` | The cluster cannot be observed yet |
 | `TREE_TIMEOUT`, `TREE_TIMEOUT_UNKNOWN`, `TREE_TRANSPORT_UNKNOWN` | A UI tree read timed out or lost its transport |
 | `CAN_TIMEOUT`, `CAN_TIMEOUT_UNKNOWN`, `CAN_TRANSPORT_UNKNOWN` | A CAN read timed out or lost its transport |
