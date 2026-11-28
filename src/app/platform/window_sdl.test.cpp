@@ -1,8 +1,10 @@
+#include "window_sdl.hpp"
 #include "media_readiness.hpp"
 #include "process.hpp"
 #include "program_modes.hpp"
 #include "startup_animation_fixture.hpp"
 #include "window_image.hpp"
+#include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -280,16 +282,151 @@ void keyboard_smoke(const Json &proof) {
                      }),
          "edited speed was not committed to the cluster state");
 }
+
+void screens_focus_smoke(std::vector<std::string> arguments, const std::filesystem::path &session) {
+    struct Windows {
+        SDL_WindowID main{};
+        std::atomic<SDL_WindowID> rear{};
+
+        static bool SDLCALL observe(void *data, SDL_Event *event) {
+            if (event->type == SDL_EVENT_WINDOW_SHOWN) {
+                auto &windows = *static_cast<Windows *>(data);
+
+                if (!windows.main) {
+                    windows.main = event->window.windowID;
+                } else if (event->window.windowID != windows.main) {
+                    windows.rear = event->window.windowID;
+                }
+            }
+
+            return true;
+        }
+    } windows;
+
+    need(SDL_Init(SDL_INIT_EVENTS), "cannot initialize the SDL event fixture");
+    need(SDL_AddEventWatch(Windows::observe, &windows), "cannot observe the SDL windows");
+
+    const auto send = [&](SDL_EventType type, float x = 0) {
+        SDL_Event event{};
+        event.type = type;
+        const auto target = windows.rear.load();
+        need(target != 0, "rear SDL window was not shown");
+
+        switch (type) {
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            event.button.windowID = target;
+            event.button.button = SDL_BUTTON_LEFT;
+            event.button.down = type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+            event.button.x = x;
+            break;
+        case SDL_EVENT_MOUSE_MOTION:
+            event.motion.windowID = target;
+            event.motion.x = x;
+            break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+        case SDL_EVENT_WINDOW_FOCUS_GAINED:
+            event.window.windowID = target;
+            break;
+        default:
+            break;
+        }
+
+        need(SDL_PushEvent(&event), "cannot inject the rear-window SDL event");
+    };
+
+    constexpr media::GuestDisplay rear{2, 1902, 540};
+    const auto down = media::touch_request(rear, 0, 0, true),
+               up = media::touch_request(rear, 0, 0, false);
+    std::vector<media::Bytes> rear_touches;
+    write_private_json(session / "media-connection.json", {{"fixture", true}});
+    write_private_json(session / "runtime.json",
+                       {{"session_id", session.filename().string()},
+                        {"stopped", false},
+                        {"deliveries",
+                         {{"android",
+                           {{"powered", true},
+                            {"status", "guest_acknowledged"},
+                            {"home", {{"status", "visible_on_primary"}}},
+                            {"displays", {{"status", "both_guest_displays_ready"}}}}}}}});
+
+    media::MediaViewTransports transports;
+    transports.connection = [](const auto &, std::string_view) {
+        return media::Connection{45991, "owned-fixture", {}};
+    };
+    transports.stream = [](const media::Connection &, media::GuestDisplay display,
+                           const std::atomic<bool> &stop,
+                           std::function<void(media::Image)> receive) {
+        while (!stop.load()) {
+            media::Image image;
+            image.display = display.id;
+            image.width = display.width;
+            image.height = display.height;
+            image.storage.resize(display.pixel_bytes(), std::uint8_t(display.id + 1));
+            receive(std::move(image));
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }
+    };
+    transports.input = [&](const media::Connection &, std::string_view method,
+                           std::span<const std::uint8_t> payload) {
+        // The first two rear events are the ordinary input smoke's click, after the window opens.
+        if (method != "sendTouch" || payload.empty() || payload.back() != rear.id) {
+            return;
+        }
+
+        rear_touches.emplace_back(payload.begin(), payload.end());
+
+        switch (rear_touches.size()) {
+        case 2:
+            send(SDL_EVENT_MOUSE_BUTTON_DOWN);
+            break;
+        case 3:
+            send(SDL_EVENT_WINDOW_FOCUS_LOST);
+            break;
+        case 4:
+            send(SDL_EVENT_WINDOW_FOCUS_GAINED);
+            send(SDL_EVENT_MOUSE_MOTION, 40);
+            send(SDL_EVENT_MOUSE_BUTTON_DOWN);
+            send(SDL_EVENT_MOUSE_BUTTON_UP);
+            break;
+        case 6:
+            send(SDL_EVENT_QUIT);
+            break;
+        default:
+            break;
+        }
+    };
+
+    arguments.insert(arguments.begin(), "_window");
+    arguments.push_back("--input-smoke");
+    std::vector<char *> argv;
+
+    for (auto &argument : arguments) {
+        argv.push_back(argument.data());
+    }
+
+    need(window::run_sdl(int(argv.size()), argv.data(), std::move(transports)) == 0,
+         "rear-focus frontend failed");
+
+    if (rear_touches.size() != 6) {
+        throw std::runtime_error("rear focus loss did not release and allow a fresh gesture: " +
+                                 std::to_string(rear_touches.size()) + " rear inputs");
+    }
+
+    need(std::equal(rear_touches.begin() + 2, rear_touches.end(),
+                    std::array{down, up, down, up}.begin()),
+         "rear focus loss must release once and suppress motion from the previous gesture");
+}
 } // namespace
 
 int main(int argc, char **argv) {
     try {
         need(argc == 6 || argc == 7,
              "usage: window_sdl_test VIEWER ASSETS FONTS SPLASH PRIVATE_OUTPUT "
-             "[input|keyboard|startup|screens]");
+             "[input|keyboard|startup|screens|screens-focus]");
         const std::string mode = argc == 7 ? argv[6] : "";
         need(mode.empty() || mode == "input" || mode == "keyboard" || mode == "startup" ||
-                     mode == "screens",
+                     mode == "screens" || mode == "screens-focus",
              "unknown smoke mode");
         const auto viewer = std::filesystem::canonical(argv[1]),
                    assets = std::filesystem::canonical(argv[2]),
@@ -311,8 +448,11 @@ int main(int argc, char **argv) {
         auto displays =
                 Json::array({android("primary", 1920, 720), android("secondary", 1920, 720)});
 
-        if (mode == "screens") {
+        if (mode == "screens" || mode == "screens-focus") {
             displays.push_back(android("rear", 1902, 540));
+        }
+
+        if (mode == "screens") {
             displays.push_back(
                     {{"role", "hud"}, {"guest", "qnx"}, {"width", 1280}, {"height", 720}});
         }
@@ -346,7 +486,7 @@ int main(int argc, char **argv) {
                                 {"serial_port", 5554}});
         }
 
-        if (mode == "startup" || mode == "screens") {
+        if (mode == "startup" || mode == "screens" || mode == "screens-focus") {
             // At 50% each screen quad stays within what SDL's software renderer draws.
             write_private_json(session / "state.json", {{"schema", 1},
                                                         {"profile", "synthetic-host-ui-no-sdk"},
@@ -374,7 +514,13 @@ int main(int argc, char **argv) {
                           "--background",
                           "--capture",
                           "--seconds",
-                          "20"};
+                          mode == "screens-focus" ? "8" : "20"};
+
+        if (mode == "screens-focus") {
+            screens_focus_smoke(std::move(spec.arguments), session);
+
+            return 0;
+        }
 
         if (mode == "startup") {
             for (const auto &argument :

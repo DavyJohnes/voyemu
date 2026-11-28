@@ -1,3 +1,4 @@
+#include "window_sdl.hpp"
 #include "cluster_font.hpp"
 #include "cluster_ui.hpp"
 #include "error.hpp"
@@ -233,7 +234,8 @@ VoyemuWindowRect y_up(double x, double y, double width, double height) {
 
 class App {
 public:
-    App(int argc, const char *const *argv) {
+    App(int argc, const char *const *argv, media::MediaViewTransports transports)
+        : transports_(std::move(transports)) {
         if (media::media_view_arguments(argc, argv)) {
             media_options_ = media::media_view_options(argc, argv);
             options_.endpoint = media_options_->endpoint;
@@ -354,6 +356,7 @@ private:
     void plan_smokes();
 
     std::optional<media::MediaViewOptions> media_options_;
+    media::MediaViewTransports transports_;
     cluster::Options options_;
     bool background_{}, imgui_{}, closing_{}, media_keyboard_{}, media_text_{}, window_focus_{};
     unsigned zoom_ = 100;
@@ -590,11 +593,10 @@ void App::open_screens_window(bool open) {
     }
 
     if (!open) {
-        if (screens_touch_ && multimedia) {
-            multimedia->release();
+        if (screens_touch_) {
+            release_media();
         }
 
-        screens_touch_.reset();
         SDL_DestroyRenderer(screens_renderer_);
         SDL_DestroyWindow(screens_window_);
         screens_renderer_ = nullptr;
@@ -746,14 +748,20 @@ bool App::screens_event(const SDL_Event &event) {
                         event.type == SDL_EVENT_MOUSE_BUTTON_UP,
                motion = event.type == SDL_EVENT_MOUSE_MOTION;
 
-    if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == id) {
-        open_screens_window(false);
+    if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST) {
+        if (event.window.windowID != id) {
+            return false;
+        }
+
+        if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+            open_screens_window(false);
+        } else if (screens_touch_ && (event.type == SDL_EVENT_WINDOW_FOCUS_LOST ||
+                                      event.type == SDL_EVENT_WINDOW_HIDDEN ||
+                                      event.type == SDL_EVENT_WINDOW_MINIMIZED)) {
+            release_media();
+        }
 
         return true;
-    }
-
-    if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST) {
-        return event.window.windowID == id;
     }
 
     if (!(button && event.button.windowID == id) && !(motion && event.motion.windowID == id)) {
@@ -800,9 +808,7 @@ bool App::screens_event(const SDL_Event &event) {
     }
 
     if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
-        multimedia->release();
-        screens_touch_.reset();
-        SDL_CaptureMouse(false);
+        release_media();
 
         return true;
     }
@@ -1760,7 +1766,7 @@ int App::run() {
     }
 
     if (media_options_) {
-        multimedia = std::make_unique<media::MediaView>(*media_options_);
+        multimedia = std::make_unique<media::MediaView>(*media_options_, std::move(transports_));
     }
 
     SDL_ShowWindow(window_);
@@ -2091,9 +2097,9 @@ int App::run() {
 }
 } // namespace
 
-int voyemu::window_main(int argc, char **argv) {
+int voyemu::window::run_sdl(int argc, char **argv, media::MediaViewTransports transports) {
     try {
-        App app(argc, argv);
+        App app(argc, argv, std::move(transports));
 
         return app.run();
     } catch (const std::exception &error) {
@@ -2112,4 +2118,8 @@ int voyemu::window_main(int argc, char **argv) {
 
         return 1;
     }
+}
+
+int voyemu::window_main(int argc, char **argv) {
+    return window::run_sdl(argc, argv);
 }
