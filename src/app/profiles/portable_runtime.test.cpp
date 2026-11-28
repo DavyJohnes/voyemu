@@ -549,6 +549,7 @@ void observer_configuration_checks(const std::filesystem::path &stage, bool a9 =
                           seed.string(),
                           ready.string()};
         spec.directory = stage;
+        spec.output = stage / "observer-publication.log";
         auto child = ChildProcess::launch(spec);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
 
