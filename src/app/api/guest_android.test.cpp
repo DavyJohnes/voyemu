@@ -140,6 +140,7 @@ void power_receipt(const std::filesystem::path &base) {
 struct Observed {
     Owned owned;
     std::shared_ptr<api::FakeGuestAndroid> android;
+    Json screens;
     api::Api instance;
 
     Observed(const std::filesystem::path &base, std::shared_ptr<api::FakeGuestAndroid> guest)
@@ -151,9 +152,15 @@ struct Observed {
         result.control = [this](const auto &, const Json &operation, int) -> Json {
             assert(operation.at("op") == "status");
 
-            return {{"ok", true},       {"session_id", owned.id},
-                    {"stopped", false}, {"android_pid", android->pid},
-                    {"qnx_pid", 0},     {"revision", 3}};
+            Json status{{"ok", true},       {"session_id", owned.id},
+                        {"stopped", false}, {"android_pid", android->pid},
+                        {"qnx_pid", 0},     {"revision", 3}};
+
+            if (!screens.is_null()) {
+                status["screens"] = screens;
+            }
+
+            return status;
         };
 
         return result;
@@ -212,6 +219,67 @@ void frame(const std::filesystem::path &base) {
     assert(code(capture()) == "TEST_FRAME");
     android.powered = false;
     assert(code(capture()) == "TEST_BOOT_UNAVAILABLE");
+}
+
+void native_frame_geometry(const std::filesystem::path &base) {
+    struct NativeFrames final : api::FakeGuestAndroid {
+        media::Image frame(const std::filesystem::path &, const std::string &,
+                           media::GuestDisplay display, int) override {
+            media::Image image;
+            image.display = display.id;
+            image.width = display.width;
+            image.height = display.height;
+            image.storage.assign(display.pixel_bytes(), 0x40);
+
+            return image;
+        }
+    };
+    Observed fixture(base, std::make_shared<NativeFrames>());
+    const auto screen = [](const char *role, unsigned width, unsigned height) {
+        return Json{{"role", role},
+                    {"guest", "android"},
+                    {"width", width},
+                    {"height", height},
+                    {"density", 160}};
+    };
+
+    fixture.screens = Json::array({screen("primary", 1920, 720), screen("secondary", 1920, 720),
+                                   screen("rear", 1902, 540)});
+    const auto capture = [&](Json targets, const Json &rect = nullptr) {
+        auto request = fixture.owned.request("session.screenshot");
+        request["screens"] = std::move(targets);
+        request["artifact_dir"] =
+                (fixture.owned.root / ".local/build/tmp" / random_token()).string();
+
+        if (!rect.is_null()) {
+            request["rect"] = rect;
+        }
+
+        return fixture.instance.call(request);
+    };
+    const auto response = capture({"primary", "rear"});
+
+    if (!response.value("ok", false)) {
+        std::cerr << response.at("error").dump() << '\n';
+    }
+
+    assert(response.at("ok") == true);
+    const auto &frames = response.at("result").at("frames");
+    assert(frames.size() == 2);
+    assert(frames.at(0).at("screen") == "primary" && frames.at(0).at("width") == 1920 &&
+           frames.at(0).at("height") == 720 && frames.at(0).at("derived") == false);
+    const auto &rear = frames.at(1);
+    assert(rear.at("screen") == "rear" && rear.at("sdk_display_id") == 2 &&
+           rear.at("source_width") == 1902 && rear.at("source_height") == 540 &&
+           rear.at("width") == 1902 && rear.at("height") == 540 && rear.at("derived") == false &&
+           (rear.at("rect") == Json{{"x", 0}, {"y", 0}, {"width", 1902}, {"height", 540}}));
+
+    const Json inset{{"x", 2}, {"y", 3}, {"width", 1900}, {"height", 537}};
+    const auto cropped = capture({"rear"}, inset).at("result").at("frames").at(0);
+    assert(cropped.at("rect") == inset && cropped.at("derived") == true &&
+           cropped.at("source_width") == 1902 && cropped.at("source_height") == 540);
+    assert(code(capture({"rear"}, {{"x", 1901}, {"y", 0}, {"width", 2}, {"height", 1}})) ==
+           "TEST_ROI");
 }
 
 void system_phone_logs(const std::filesystem::path &base) {
@@ -367,6 +435,7 @@ int main(int argc, char **argv) try {
     power_receipt(base);
     tree(base);
     frame(base);
+    native_frame_geometry(base);
     system_phone_logs(base);
     incident_logs(base);
     usb_drive(base);

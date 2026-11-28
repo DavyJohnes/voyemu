@@ -819,7 +819,12 @@ Json Api::capture(const Json &request) {
         throw VoyemuError("TEST_ARGUMENT", "rect requires exactly one screen");
     }
 
-    auto rect = requested_rect(request);
+    std::optional<PixelRect> rect;
+
+    if (request.contains("rect")) {
+        rect = requested_rect(request);
+    }
+
     const auto after_sequence = number(request, "after_sequence", 0, 0, UINT64_MAX);
 
     if (wants_android && after_sequence > 0) {
@@ -940,15 +945,17 @@ Json Api::capture(const Json &request) {
         }
 
         const auto &b = geometry_before.at("rect");
-        rect = {b.at("x").get<std::int64_t>(), b.at("y").get<std::int64_t>(),
-                b.at("width").get<std::int64_t>(), b.at("height").get<std::int64_t>()};
+        rect = PixelRect{b.at("x").get<std::int64_t>(), b.at("y").get<std::int64_t>(),
+                         b.at("width").get<std::int64_t>(), b.at("height").get<std::int64_t>()};
     }
 
     auto append = [&](std::string_view screen, std::span<const std::uint8_t> pixels,
                       std::size_t width, std::size_t height, bool bgra, std::uint64_t sequence,
                       std::uint64_t source_timestamp, std::string_view clock, std::uint64_t begin,
                       std::uint64_t end, std::uint64_t age_upper_us = 0) {
-        auto cropped = crop_frame(pixels, width, height, width * 4, rect, bgra);
+        const auto region = rect.value_or(PixelRect{0, 0, static_cast<std::int64_t>(width),
+                                                    static_cast<std::int64_t>(height)});
+        auto cropped = crop_frame(pixels, width, height, width * 4, region, bgra);
         auto png = voyemu::output::png_frame(cropped.pixels, cropped.rect.width,
                                              cropped.rect.height, bgra);
         Json frame{
@@ -969,7 +976,7 @@ Json Api::capture(const Json &request) {
                   {"end_ns", std::to_string(end * 1000)}}},
                 {"sha256", sha256_bytes({reinterpret_cast<const char *>(png.data()), png.size()})},
                 {"file", std::string(screen) + ".png"},
-                {"derived", request.contains("rect") || selected},
+                {"derived", rect.has_value()},
                 {"freshness",
                  {{"source_clock_mapped", false},
                   {"newer_guest_frame_proven", screen == "cluster" && after_sequence > 0}}}};
