@@ -1,14 +1,15 @@
 #include "logging.hpp"
 #include "error.hpp"
 #include "os/clock.hpp"
+#include "os/fs.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
-#include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <vector>
@@ -20,8 +21,8 @@ std::mutex console;
 std::size_t live_width = 0;
 
 // The log file of open_file(), guarded by console.
-std::ofstream &journal() {
-    static std::ofstream file;
+std::unique_ptr<os::ExclusiveFile> &journal() {
+    static std::unique_ptr<os::ExclusiveFile> file;
 
     return file;
 }
@@ -38,18 +39,37 @@ void verbose(bool enabled) {
 }
 
 std::filesystem::path open_file(const std::filesystem::path &directory, std::string_view command) {
+    return open_file(directory, command, std::chrono::system_clock::now());
+}
+
+std::filesystem::path open_file(const std::filesystem::path &directory, std::string_view command,
+                                std::chrono::system_clock::time_point started) {
     ensure_private_directory(directory);
-    auto time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    auto time = std::chrono::system_clock::to_time_t(started);
     const auto local = os::local_calendar(time);
     std::ostringstream name;
-    name << command << '-' << std::put_time(&local, "%Y%m%d-%H%M%S") << ".log";
-    const auto path = directory / name.str();
+    name << command << '-' << std::put_time(&local, "%Y%m%d-%H%M%S");
+    const auto stem = name.str();
+    std::filesystem::path path;
     {
         std::lock_guard lock(console);
+        journal().reset();
 
-        journal().close();
-        journal().clear();
-        journal().open(path, std::ios::app | std::ios::binary);
+        for (std::size_t suffix = 0;; ++suffix) {
+            const auto slot = suffix == 0 ? stem : stem + "-" + std::to_string(suffix);
+            path = directory / (slot + ".log");
+            auto file = std::make_unique<os::ExclusiveFile>(path, true,
+                                                            os::ExclusiveFile::Owner::current_user);
+
+            if (file->open()) {
+                journal() = std::move(file);
+                break;
+            }
+
+            if (!file->already_exists()) {
+                return {};
+            }
+        }
     }
     std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
 
@@ -68,7 +88,7 @@ std::filesystem::path open_file(const std::filesystem::path &directory, std::str
         return left.first != right.first ? left.first > right.first : left.second > right.second;
     });
 
-    // A file that another process still holds open stays until a later command removes it.
+    // Removal is best effort; a host can refuse to remove an open file.
     for (std::size_t i = kept_files; i < files.size(); ++i) {
         std::error_code ignored;
 
@@ -171,7 +191,7 @@ void write(Level level, std::string_view component, std::string_view message, Js
     const bool shown = (level != Level::debug || debug) && (!human_output || verbose_output);
     std::lock_guard lock(console);
 
-    if (!shown && !journal().is_open()) {
+    if (!shown && !journal()) {
         return;
     }
 
@@ -188,9 +208,13 @@ void write(Level level, std::string_view component, std::string_view message, Js
         throw;
     }
 
-    if (journal().is_open()) {
-        journal() << entry.dump(-1, ' ', false, Json::error_handler_t::replace) << '\n'
-                  << std::flush;
+    if (journal()) {
+        auto line = entry.dump(-1, ' ', false, Json::error_handler_t::replace);
+        line.push_back('\n');
+
+        if (!journal()->write(line.data(), line.size())) {
+            journal().reset();
+        }
     }
 
     if (!shown) {

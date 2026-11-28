@@ -1,17 +1,105 @@
 #include "logging.hpp"
+#include "os/process.hpp"
 #include "process.hpp"
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <regex>
 #include <sstream>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
-int main() try {
+namespace {
+using namespace voyemu;
+using namespace voyemu::logging;
+using namespace std::chrono_literals;
+
+void await_file(const std::filesystem::path &path) {
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+
+    while (!std::filesystem::exists(path)) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            throw std::runtime_error("timed out waiting for " + path.string());
+        }
+
+        std::this_thread::sleep_for(10ms);
+    }
+}
+
+int write_command_log(const std::string &writer) {
+    const auto same_second = std::chrono::system_clock::time_point(1764230400s);
+
+    human_console(true);
+
+    if (open_file(std::filesystem::current_path(), "build", same_second).empty()) {
+        throw std::runtime_error("failed to create the command log");
+    }
+
+    write(Level::info, "build", writer + " before");
+    std::ofstream(writer + ".ready").close();
+    await_file("release");
+    write(Level::info, "build", writer + " after");
+
+    return 0;
+}
+
+void concurrent_writers(const std::filesystem::path &directory) {
+    ensure_private_directory(directory);
+    const auto launch = [&](const char *name) {
+        ProcessSpec spec{.executable = os::executable_path(),
+                         .arguments = {"--writer", name},
+                         .directory = directory};
+
+        return std::async(std::launch::async, [spec] {
+            const auto result = execute(spec, 12000);
+
+            if (result.exit_code != 0 || result.timed_out) {
+                throw std::runtime_error("log writer failed: " + result.output);
+            }
+        });
+    };
+    auto first = launch("first"), second = launch("second");
+    await_file(directory / "first.ready");
+    await_file(directory / "second.ready");
+    std::ofstream(directory / "release").close();
+    first.get();
+    second.get();
+
+    std::vector<std::vector<std::string>> logs;
+
+    for (const auto &entry : std::filesystem::directory_iterator(directory)) {
+        if (entry.path().extension() == ".log") {
+            std::ifstream lines(entry.path());
+            std::vector<std::string> messages;
+
+            for (std::string line; std::getline(lines, line);) {
+                messages.push_back(Json::parse(line).at("message").get<std::string>());
+            }
+
+            logs.push_back(std::move(messages));
+        }
+    }
+
+    std::sort(logs.begin(), logs.end());
+
+    if (logs != std::vector<std::vector<std::string>>{{"first before", "first after"},
+                                                      {"second before", "second after"}}) {
+        throw std::runtime_error("same-second command writers did not keep distinct records");
+    }
+}
+} // namespace
+
+int main(int argc, char **argv) try {
+    if (argc == 3 && std::string_view(argv[1]) == "--writer") {
+        return write_command_log(argv[2]);
+    }
+
     using namespace voyemu;
     using namespace voyemu::logging;
     auto info = record(Level::info, "supervisor", "session.started", {{"pid", 42}});
@@ -114,7 +202,7 @@ int main() try {
             std::filesystem::remove_all(path, ignored);
         }
     } cleanup{directory};
-    ensure_private_directory(directory);
+    concurrent_writers(directory / "concurrent");
     const auto past = std::filesystem::file_time_type::clock::now() - std::chrono::hours(1);
 
     for (int i = 0; i < 25; ++i) {

@@ -1,5 +1,6 @@
 #pragma once
 #include "model.hpp"
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <string_view>
@@ -16,10 +17,12 @@ void human_console(bool enabled);
 // On a human console, write() also prints info and error records, and debug records with
 // VOYEMU_LOG_LEVEL=debug, as "component: message; key=value".
 void verbose(bool enabled);
-// Starts the log file <directory>/<command>-<YYYYMMDD-HHMMSS>.log of the local time and keeps the
-// newest 20 log files of directory; write() appends every later record to it as one JSON line,
-// debug records included. Returns its path.
+// Creates a new private command log using the local start time and a suffix when the name is
+// taken. Writes keep all JSON records, including debug. Keeps the newest 20 log files and returns
+// the selected path, or an empty path when the file cannot be created.
 std::filesystem::path open_file(const std::filesystem::path &directory, std::string_view command);
+std::filesystem::path open_file(const std::filesystem::path &directory, std::string_view command,
+                                std::chrono::system_clock::time_point started);
 // The terminal columns of UTF-8 text: CJK ideographs and fullwidth forms take two columns.
 std::size_t terminal_columns(std::string_view text);
 // Writes one console line to stderr. A live line is replaced in place by the next console line or
