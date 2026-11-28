@@ -7,6 +7,8 @@ mkdir -p "$project/.local/build/jobs"
 work=$(mktemp -d "$project/.local/build/jobs/e2fs-helpers-select.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 cd "$work"
+mkdir -p src/dev
+ln -s "$project/src/dev/ci" src/dev/ci
 export GITHUB_REPOSITORY=voyemu/voyemu GITHUB_REF_TYPE=branch GITHUB_REF_NAME=main
 export GITHUB_OUTPUT="$work/output"
 a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -41,12 +43,12 @@ reset() {
     linux_sha="\"sha256\":\"$c\""
     linux_url="${base}api30-root-layout-linux-x64"
     rm -f sums
-    : > "$GITHUB_OUTPUT"
+    printf 'previous=kept\n' > "$GITHUB_OUTPUT"
 }
 accept() {
     write
     bash "$selector" sums
-    printf 'tag=%s\n' "$tag" > expected
+    printf 'previous=kept\ntag=%s\n' "$tag" > expected
     cmp expected "$GITHUB_OUTPUT"
     cmp expected-sums sums
     echo "PASS $1"
@@ -57,7 +59,7 @@ reject() {
         echo "FAIL accepted $1" >&2
         exit 1
     fi
-    test ! -s "$GITHUB_OUTPUT"
+    printf 'previous=kept\n' | cmp - "$GITHUB_OUTPUT"
     test ! -e sums
     echo "PASS reject $1"
 }
@@ -76,6 +78,15 @@ reset
 linux_url=https://example.invalid/api30-root-layout
 reject foreign-url
 reset
+linux_url="https://github.com/fork/voyemu-deps/releases/download/$tag/api30-root-layout-linux-x64"
+reject foreign-repository
+reset
+linux_url="${base}api30-root-layout-win32-x64"
+reject wrong-host
+reset
+linux_url="${base}a9-offline-labels-linux-x64"
+reject wrong-helper
+reset
 GITHUB_REPOSITORY=fork/voyemu
 accept independent-checkout-repository
 reset
@@ -84,6 +95,12 @@ reject missing-url
 reset
 linux_sha='"size":1'
 reject missing-sha256
+reset
+linux_sha='"sha256":{"value":"'"$c"'"}'
+reject non-string-sha256
+reset
+darwin_url='"url":false,'
+reject non-string-url
 reset
 darwin_sha=aaaaaaaa
 reject malformed-sha256
