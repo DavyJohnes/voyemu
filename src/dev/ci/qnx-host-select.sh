@@ -16,17 +16,16 @@ case "$host" in
     *) echo "Unknown QNX engine host $host" >&2; exit 1 ;;
 esac
 asset="qnx-host-$host.zip"
-pin=$(jq -ec ".prebuilt.$section" src/app/qnx-host.json || true)
+reader="$(dirname "$0")/qnx-host-json.cmake"
+pin=$(cmake -DMODE=prebuilt "-DCOMPONENT=$section" -P "$reader")
 if [[ "$pin" == null ]]; then
     [[ "$GITHUB_REF_TYPE" != tag ]] || { echo "The $section prebuilt pin is pending; pin the asset of a manual run first" >&2; exit 1; }
     [[ "${REPRODUCIBLE:-false}" == true ]] || { echo "A pending prebuilt pin requires reproducible=true" >&2; exit 1; }
     sha=
     tag="qnx-host-$host"
 else
-    sha=$(jq -er '.sha256 | strings' <<< "$pin") || { echo "Invalid $section prebuilt pin" >&2; exit 1; }
-    [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid SHA-256 in the $section prebuilt pin" >&2; exit 1; }
+    IFS=$'\t' read -r sha url <<< "$pin"
     tag="qnx-host-$host-${sha:0:8}"
-    url=$(jq -er '.url | strings' <<< "$pin") || { echo "Invalid $section prebuilt pin" >&2; exit 1; }
     expected="https://github.com/voyemu/voyemu-deps/releases/download/$tag/$asset"
     [[ "$url" == "$expected" ]] || { echo "The $section prebuilt URL $url does not name $expected" >&2; exit 1; }
     if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then

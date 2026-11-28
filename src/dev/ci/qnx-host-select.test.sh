@@ -9,6 +9,12 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 export GITHUB_REPOSITORY GITHUB_REF_TYPE GITHUB_REF_NAME INPUT_HOST REPRODUCIBLE VERIFIED_RUN
 export GITHUB_OUTPUT="$work/output"
+mkdir bin
+ln -s "$(command -v cmake)" bin/cmake
+ln -s "$(command -v dirname)" bin/dirname
+run() {
+    PATH="$work/bin" /bin/bash "$selector"
+}
 sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 tag=qnx-host-macos-arm64-aaaaaaaa
 url="https://github.com/voyemu/voyemu-deps/releases/download/$tag/qnx-host-macos-arm64.zip"
@@ -28,7 +34,7 @@ reset() {
 # Accepts a case whose outputs name the expected engine, SHA-256 and tag.
 accept() {
     write
-    bash "$selector"
+    run
     grep -qx "host=$2" "$GITHUB_OUTPUT"
     grep -qx "sha=$3" "$GITHUB_OUTPUT"
     grep -qx "tag=$4" "$GITHUB_OUTPUT"
@@ -37,7 +43,7 @@ accept() {
 }
 reject() {
     write
-    if bash "$selector" > rejected.log 2>&1; then
+    if run > rejected.log 2>&1; then
         echo "FAIL accepted $1" >&2
         exit 1
     fi
@@ -105,3 +111,17 @@ reject nonnumeric-run
 reset
 GITHUB_REF_TYPE=tag GITHUB_REF_NAME=$tag REPRODUCIBLE=true
 reject reproducibility-on-tag
+reset
+mac=false REPRODUCIBLE=true
+reject invalid-prebuilt-type
+for bad in '[{}]' '{"prebuilt":{},}' '{"prebuilt":"invalid"}'; do
+    reset
+    printf '%s\n' "$bad" > src/app/qnx-host.json
+    REPRODUCIBLE=true
+    if run > rejected.log 2>&1; then
+        echo "FAIL accepted invalid catalog: $bad" >&2
+        exit 1
+    fi
+    test ! -s "$GITHUB_OUTPUT"
+done
+echo 'PASS reject invalid catalogs'

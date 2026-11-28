@@ -267,16 +267,20 @@ jobs:
                   fi
                   if [[ "$HOST" == windows-x64 && -n "$PIN" ]]; then
                       engine=qemu-system-aarch64.exe
-                      expected=$(jq -er --arg file "$engine" '.windows_file_backend.verified_runtime.files[$file] |
-                          [.sha256, (.bytes | tostring)] | @tsv' src/app/qnx-host.json)
-                      read -r sha bytes <<< "$expected"
-                      [[ $(unzip -p "asset/$ASSET" "$engine" | sha256sum | cut -d' ' -f1) == "$sha" ]]
-                      [[ $(unzip -p "asset/$ASSET" "$engine" | wc -c) -eq "$bytes" ]]
-                      [[ $(jq -er '.windows_file_backend.verified_runtime.qnx_file_backend.engine_sha256' src/app/qnx-host.json) == "$sha" ]]
+                      expected=$(cmake -DMODE=windows-engine -P src/dev/ci/qnx-host-json.cmake)
+                      IFS=$'\t' read -r sha bytes <<< "$expected"
+                      [[ $(unzip -p "asset/$ASSET" "$engine" | sha256sum | cut -d' ' -f1) == "$sha" ]] || {
+                          echo "Windows QNX engine differs from the pinned SHA-256" >&2
+                          exit 1
+                      }
+                      [[ $(unzip -p "asset/$ASSET" "$engine" | wc -c) -eq "$bytes" ]] || {
+                          echo "Windows QNX engine differs from the pinned byte extent" >&2
+                          exit 1
+                      }
                   fi
                   if [[ "$REPRODUCIBLE" == true ]]; then
-                      jq -n --arg commit "$GITHUB_SHA" --arg host "$HOST" --arg sha "$built" \
-                          '{schema: 1, commit: $commit, host: $host, sha256: $sha, reproducible: true}' > asset/verification.json
+                      cmake -DMODE=write-verification "-DCOMMIT=$GITHUB_SHA" "-DHOST=$HOST" "-DSHA256=$built" \
+                          -P src/dev/ci/qnx-host-json.cmake > asset/verification.json
                   fi
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
@@ -293,6 +297,10 @@ jobs:
         permissions:
             contents: write
         steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+                  ref: ${{ needs.select.outputs.commit }}
             - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
               with:
                   name: ${{ needs.select.outputs.tag }}
@@ -302,7 +310,7 @@ jobs:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                   TAG: ${{ needs.select.outputs.tag }}
               run: |
-                  producer=$(jq -er '.commit | select(test("^[0-9a-f]{40}$"))' asset/build.json)
+                  producer=$(cmake -DMODE=build-producer -DFILE=asset/build.json -P src/dev/ci/qnx-host-json.cmake)
                   gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false --title "$TAG" \
                       --notes "QNX engine built at $producer from the recipe in src/app/qnx-host.json: QEMU 11.1.2 with the patches of the repository; licenses and SOURCE-INFO.txt inside the binary archive; source companion and its checksum beside it, build instructions inside the source companion, build record in build.json." \
                       asset/*

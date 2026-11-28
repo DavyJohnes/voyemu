@@ -29,31 +29,10 @@ if [[ -n "$supplement" ]]; then
     git show "$commit:src/app/$supplement" > "$work/supplement.json" || {
         echo "Exact dependency source recipes are missing: $supplement" >&2; exit 1;
     }
-    jq -e --arg key "$component" --slurpfile catalog "$work/catalog.json" '
-        . as $lock |
-        .schema == 1 and (.sources | length > 0) and
-        ([.sources[].name] | length == (unique | length)) and
-        all($catalog[0][$key].dependencies[];
-            (if $key == "macos_arm64" then .bottle.sha256 else .sha256 end) as $binary |
-            ($lock.packages[$binary] | if type == "string" then [.] else . end) as $names |
-            ($names | type == "array" and length > 0) and
-            all($names[]; . as $name | any($lock.sources[]; .name == $name)))
-    ' "$work/supplement.json" >/dev/null || {
-        echo "Dependency source lock does not cover exact binary inputs: $supplement" >&2; exit 1;
-    }
 fi
-jq -er --arg key "$component" '
-    .[$key] as $c |
-    ([{name:"qemu", spec:$c.source}] +
-     (if $key == "windows_file_backend" then [] else [$c.dependencies | to_entries[] | {name:.key, spec:(.value.source // .value)}] + [{name:"pkgconf",spec:$c.pkgconf}] end) +
-     (if $key == "windows_file_backend" then [{name:"dtc",spec:$c.dtc}] else [] end))[] |
-    if (.spec.url | type) == "string" and (.spec.sha256 | test("^[0-9a-f]{64}$"))
-    then [.name,.spec.sha256,.spec.url] | @tsv
-    else error("invalid source pin") end
-' "$work/catalog.json" > "$payload/SOURCES.tsv"
-if [[ -n "$supplement" ]]; then
-    jq -er '.sources[] | if (.url | type) == "string" and (.sha256 | test("^[0-9a-f]{64}$")) then [.name,.sha256,.url] | @tsv else error("invalid supplementary source pin") end' "$work/supplement.json" >> "$payload/SOURCES.tsv"
-fi
+reader="$(dirname "$0")/qnx-host-json.cmake"
+cmake -DMODE=sources "-DCOMPONENT=$component" "-DCATALOG=$work/catalog.json" \
+    "-DSUPPLEMENT=$work/supplement.json" -P "$reader" > "$payload/SOURCES.tsv"
 sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
 while IFS=$'\t' read -r name sha url; do
     base=${url##*/}
