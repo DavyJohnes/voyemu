@@ -7,25 +7,15 @@
 #include "process.hpp"
 #include "qnx_update.hpp"
 #include "quickboot.hpp"
+#include "update_image_zip_recipe.hpp"
 #include "zip_archive.hpp"
-#include <algorithm>
 #include <array>
-#include <fstream>
-#include <limits>
-#include <map>
-#include <set>
 namespace voyemu {
 namespace {
 constexpr CodeCheck need{"invalid update image"};
 
 void ordinary(const std::filesystem::path &file) {
     ordinary_path(file, need, PathForm::Normalized, "UPDATE_IMAGE_PATH", "UPDATE_IMAGE_LINK");
-}
-
-std::string basename(std::string_view value) {
-    const auto slash = value.rfind('/');
-
-    return std::string(value.substr(slash == std::string_view::npos ? 0 : slash + 1));
 }
 
 void space(const std::filesystem::path &directory, std::uint64_t reserve) {
@@ -48,112 +38,15 @@ Json import_android_update_image(const std::filesystem::path &file, std::string_
          "UPDATE_IMAGE_FRESH_OUTPUT");
     const auto epoch = cache_file_identity(file);
     const auto inventory = pinned_zip_inventory(file, std::string(archive_sha256));
-    std::map<std::string, ZipEntry> entries;
+    const std::string_view role = originals.begin().key();
+    need(role == "la_system.img" || role == "la_vendor.img" || role == "la_resc.img",
+         "UPDATE_IMAGE_ROLE");
+    const auto recipe = update_image_zip_recipe(originals, std::array{role}, inventory, reserve,
+                                                "UPDATE_IMAGE_", need.message);
+    const auto &entries = recipe.entries;
 
-    for (const auto &entry : inventory) {
-        need(entries.emplace(entry.name, entry).second, "UPDATE_IMAGE_DUPLICATE");
-    }
-
-    std::set<std::string> selected;
-    std::uint64_t needed = reserve;
-    std::vector<std::string> roles;
-
-    for (auto it = originals.begin(); it != originals.end(); ++it) {
-        need(it.key() == "la_system.img" || it.key() == "la_vendor.img" ||
-                     it.key() == "la_resc.img",
-             "UPDATE_IMAGE_ROLE");
-        roles.push_back(it.key());
-    }
-
-    for (const auto &role : roles) {
-        need(originals.contains(role), "UPDATE_IMAGE_ROLE");
-        const auto &definition = originals.at(role);
-        need(definition.at("file") == role &&
-                     sha256_text(definition.at("sha256").get<std::string>()) &&
-                     definition.at("bytes").is_number_unsigned(),
-             "UPDATE_IMAGE_IMAGE_PIN");
-        const auto bytes = definition.at("bytes").get<std::uint64_t>();
-        need(bytes > 0 && bytes <= (4ULL << 30) &&
-                     needed <= std::numeric_limits<std::uint64_t>::max() - bytes,
-             "UPDATE_IMAGE_IMAGE_BOUNDS");
-        needed += bytes;
-        const auto &update = definition.at("update");
-        const auto kind = update.at("kind").get<std::string>();
-        const auto &names = update.at("entries");
-        need((kind == "raw" || kind == "zero-base-zstd" || kind == "zero-base-zstd-segments") &&
-                     names.is_array() && !names.empty() && names.size() <= 64 &&
-                     (kind != "raw" || names.size() == 1),
-             "UPDATE_IMAGE_RECIPE");
-        std::string directory;
-        std::uint64_t packed = 0;
-        unsigned index = 0;
-
-        for (const auto &name : names) {
-            need(name.is_string(), "UPDATE_IMAGE_ENTRY_NAME");
-            const auto value = name.get<std::string>();
-            const auto found = entries.find(value);
-            need(found != entries.end() && !found->second.directory &&
-                         selected.insert(value).second && found->second.bytes > 0 &&
-                         found->second.bytes <= (4ULL << 30) - packed,
-                 "UPDATE_IMAGE_ENTRY_PIN");
-            packed += found->second.bytes;
-
-            if (kind == "raw") {
-                need(basename(value) == role && packed == bytes, "UPDATE_IMAGE_RAW_ROLE");
-            } else {
-                const auto slash = value.rfind('/');
-                const auto parent = slash == std::string::npos ? std::string{}
-                                                               : value.substr(0, slash);
-
-                if (index == 0) {
-                    directory = parent;
-                }
-
-                need(parent == directory &&
-                             basename(value) ==
-                                     std::string(role).substr(0, std::string(role).size() - 4) +
-                                             ".patch" + std::to_string(index),
-                     "UPDATE_IMAGE_FRAGMENT_ORDER");
-            }
-
-            ++index;
-        }
-
-        if (kind != "raw") {
-            const auto prefix = (directory.empty() ? std::string{} : directory + "/") +
-                                std::string(role).substr(0, std::string(role).size() - 4) +
-                                ".patch";
-
-            for (const auto &[name, entry] : entries) {
-                if (!entry.directory && name.starts_with(prefix)) {
-                    need(selected.contains(name), "UPDATE_IMAGE_UNDECLARED_FRAGMENT");
-                }
-            }
-        }
-
-        if (kind == "zero-base-zstd-segments") {
-            const auto &sizes = update.at("segment_bytes");
-            need(sizes.is_array() && sizes.size() == names.size(), "UPDATE_IMAGE_SEGMENT_COUNT");
-            std::uint64_t total = 0;
-
-            for (const auto &size : sizes) {
-                need(size.is_number_unsigned(), "UPDATE_IMAGE_SEGMENT_SIZE");
-                const auto value = size.get<std::uint64_t>();
-                need(value > 0 && value <= (512ULL << 20) && value <= bytes - total,
-                     "UPDATE_IMAGE_SEGMENT_SIZE");
-                total += value;
-            }
-
-            need(total == bytes, "UPDATE_IMAGE_SEGMENT_EXTENT");
-        }
-
-        need(needed <= std::numeric_limits<std::uint64_t>::max() - packed,
-             "UPDATE_IMAGE_SPACE_OVERFLOW");
-        needed += packed;
-    }
-
-    require_disk_space("UPDATE_IMAGE_DISK_PREFLIGHT", output.parent_path(), needed - reserve,
-                       reserve);
+    require_disk_space("UPDATE_IMAGE_DISK_PREFLIGHT", output.parent_path(),
+                       recipe.required_bytes - reserve, reserve);
     need(std::filesystem::create_directory(output), "UPDATE_IMAGE_CREATE");
     ensure_private_directory(output);
     const auto stage = output / (".stage-" + random_token());

@@ -1,5 +1,6 @@
 #include "update_image.hpp"
 #include "cli_messages.hpp"
+#include "error.hpp"
 #include "os/library.hpp"
 #include "os/platform.hpp"
 #include "process.hpp"
@@ -91,13 +92,13 @@ void zip(const std::filesystem::path &file,
     check(bool(output), "fixture ZIP write");
 }
 
-template <class Function> void rejects(Function function) {
+template <class Function> void rejects(Function function, std::string_view code = {}) {
     bool failed = false;
 
     try {
         function();
-    } catch (const std::exception &) {
-        failed = true;
+    } catch (const std::exception &error) {
+        failed = code.empty() || message_code(error.what()) == code;
     }
 
     check(failed, "invalid import accepted");
@@ -171,6 +172,24 @@ int main(int argc, char **argv) {
                                     root / "raw-positive", 0);
         check(sha256_file(root / "raw-positive/la_system.img") == sha256_bytes(source),
               "portable raw ZIP import");
+        const auto pin_target = root / "raw-incorrect-archive-pin";
+        rejects(
+                [&] {
+                    import_android_update_image(archive, std::string(64, '0'), raw, library,
+                                                codec_pin, pin_target, 0);
+                },
+                "ZIP_PIN");
+        check(!std::filesystem::exists(pin_target), "incorrect ZIP SHA publishes nothing");
+        zip(archive, {{"android/la_system.img", source}, {"android/la_system.img", source}});
+        const auto duplicate_target = root / "raw-duplicate-member";
+        rejects(
+                [&] {
+                    import_android_update_image(archive, sha256_file(archive), raw, library,
+                                                codec_pin, duplicate_target, 0);
+                },
+                "ZIP_LAYOUT");
+        check(!std::filesystem::exists(duplicate_target), "duplicate ZIP entry publishes nothing");
+
         zip(archive, {{"android/la_system.img", source}}, 0U);
         const auto crc_target = root / "raw-corrupt-crc";
         rejects([&] {
@@ -231,7 +250,12 @@ int main(int argc, char **argv) {
         check(short_space && !std::filesystem::exists(root / "android-space"),
               "a volume without the reserve names the disk space");
 
-        for (unsigned fault = 0; fault < 4; ++fault) {
+        const std::vector<std::string_view> errors = {
+                "UPDATE_IMAGE_SEGMENT_EXTENT", "QNX_UPDATE_IMAGE_SHA",
+                "UPDATE_IMAGE_FRAGMENT_ORDER", "UPDATE_IMAGE_ROLE",
+                "UPDATE_IMAGE_ENTRY_PIN",      "UPDATE_IMAGE_SEGMENT_SIZE"};
+
+        for (std::size_t fault = 0; fault < errors.size(); ++fault) {
             auto wrong = android;
 
             if (fault == 0) {
@@ -252,11 +276,22 @@ int main(int argc, char **argv) {
                 wrong.erase("la_system.img");
             }
 
+            if (fault == 4) {
+                auto &entries = wrong["la_system.img"]["update"]["entries"];
+                entries[1] = entries[0];
+            }
+
+            if (fault == 5) {
+                wrong["la_system.img"]["update"]["segment_bytes"][0] = (512ULL << 20) + 1;
+            }
+
             const auto target = root / ("android-negative-" + std::to_string(fault));
-            rejects([&] {
-                import_android_update_image(archive, android_pin, wrong, library, codec_pin, target,
-                                            0);
-            });
+            rejects(
+                    [&] {
+                        import_android_update_image(archive, android_pin, wrong, library, codec_pin,
+                                                    target, 0);
+                    },
+                    errors[fault]);
             check(!std::filesystem::exists(target),
                   "Android failure rolls back fresh owned output");
         }
@@ -272,7 +307,7 @@ int main(int argc, char **argv) {
 
         handle.reset();
         std::cout
-                << "Native Android raw, fragmented and segmented ZIP import, CRC and four rollback negatives passed\n";
+                << "Native Android raw, fragmented and segmented ZIP import, CRC and rollback negatives passed\n";
 
         return 0;
     } catch (const std::exception &error) {

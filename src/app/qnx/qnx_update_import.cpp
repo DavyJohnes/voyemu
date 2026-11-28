@@ -9,25 +9,18 @@
 #include "qnx_qinggan11.hpp"
 #include "qnx_update.hpp"
 #include "quickboot.hpp"
+#include "update_image_zip_recipe.hpp"
 #include "zip_archive.hpp"
 #include <algorithm>
 #include <array>
 #include <fstream>
-#include <limits>
 #include <map>
-#include <set>
 namespace voyemu {
 namespace {
 constexpr CodeCheck need{"invalid QNX update import"};
 
 void ordinary(const std::filesystem::path &file) {
     ordinary_path(file, need, PathForm::Normalized, "QNX_IMPORT_PATH", "QNX_IMPORT_LINK");
-}
-
-std::string basename(std::string_view value) {
-    const auto slash = value.rfind('/');
-
-    return std::string(value.substr(slash == std::string_view::npos ? 0 : slash + 1));
 }
 
 void space(const std::filesystem::path &directory, std::uint64_t reserve) {
@@ -73,109 +66,14 @@ Json import_qnx_update(const std::filesystem::path &file, std::string_view archi
          "QNX_IMPORT_FRESH_OUTPUT");
     const auto epoch = cache_file_identity(file);
     const auto inventory = pinned_zip_inventory(file, std::string(archive_sha256));
-    std::map<std::string, ZipEntry> entries;
+    constexpr std::array<std::string_view, 4> roles{"hyp_la.img", "ifs2_la.img", "system_la.img",
+                                                    "ifs2_recovery_la.img"};
+    const auto recipe = update_image_zip_recipe(originals, std::span{roles}.first(originals.size()),
+                                                inventory, reserve, "QNX_IMPORT_", need.message);
+    const auto &entries = recipe.entries;
 
-    for (const auto &entry : inventory) {
-        need(entries.emplace(entry.name, entry).second, "QNX_IMPORT_DUPLICATE");
-    }
-
-    std::set<std::string> selected;
-    std::uint64_t needed = reserve;
-
-    for (const auto *role :
-         {"hyp_la.img", "ifs2_la.img", "system_la.img", "ifs2_recovery_la.img"}) {
-        if (originals.size() == 3 && std::string_view(role) == "ifs2_recovery_la.img") {
-            continue;
-        }
-
-        need(originals.contains(role), "QNX_IMPORT_ROLE");
-        const auto &definition = originals.at(role);
-        need(definition.at("file") == role &&
-                     sha256_text(definition.at("sha256").get<std::string>()) &&
-                     definition.at("bytes").is_number_unsigned(),
-             "QNX_IMPORT_IMAGE_PIN");
-        const auto bytes = definition.at("bytes").get<std::uint64_t>();
-        need(bytes > 0 && bytes <= (4ULL << 30) &&
-                     needed <= std::numeric_limits<std::uint64_t>::max() - bytes,
-             "QNX_IMPORT_IMAGE_BOUNDS");
-        needed += bytes;
-        const auto &update = definition.at("update");
-        const auto kind = update.at("kind").get<std::string>();
-        const auto &names = update.at("entries");
-        need((kind == "raw" || kind == "zero-base-zstd" || kind == "zero-base-zstd-segments") &&
-                     names.is_array() && !names.empty() && names.size() <= 64 &&
-                     (kind != "raw" || names.size() == 1),
-             "QNX_IMPORT_RECIPE");
-        std::string directory;
-        std::uint64_t packed = 0;
-        unsigned index = 0;
-
-        for (const auto &name : names) {
-            need(name.is_string(), "QNX_IMPORT_ENTRY_NAME");
-            const auto value = name.get<std::string>();
-            const auto found = entries.find(value);
-            need(found != entries.end() && !found->second.directory &&
-                         selected.insert(value).second && found->second.bytes > 0 &&
-                         found->second.bytes <= (4ULL << 30) - packed,
-                 "QNX_IMPORT_ENTRY_PIN");
-            packed += found->second.bytes;
-
-            if (kind == "raw") {
-                need(basename(value) == role && packed == bytes, "QNX_IMPORT_RAW_ROLE");
-            } else {
-                const auto slash = value.rfind('/');
-                const auto parent = slash == std::string::npos ? std::string{}
-                                                               : value.substr(0, slash);
-
-                if (index == 0) {
-                    directory = parent;
-                }
-
-                need(parent == directory &&
-                             basename(value) ==
-                                     std::string(role).substr(0, std::string(role).size() - 4) +
-                                             ".patch" + std::to_string(index),
-                     "QNX_IMPORT_FRAGMENT_ORDER");
-            }
-
-            ++index;
-        }
-
-        if (kind != "raw") {
-            const auto prefix = (directory.empty() ? std::string{} : directory + "/") +
-                                std::string(role).substr(0, std::string(role).size() - 4) +
-                                ".patch";
-
-            for (const auto &[name, entry] : entries) {
-                if (!entry.directory && name.starts_with(prefix)) {
-                    need(selected.contains(name), "QNX_IMPORT_UNDECLARED_FRAGMENT");
-                }
-            }
-        }
-
-        if (kind == "zero-base-zstd-segments") {
-            const auto &sizes = update.at("segment_bytes");
-            need(sizes.is_array() && sizes.size() == names.size(), "QNX_IMPORT_SEGMENT_COUNT");
-            std::uint64_t total = 0;
-
-            for (const auto &size : sizes) {
-                need(size.is_number_unsigned(), "QNX_IMPORT_SEGMENT_SIZE");
-                const auto value = size.get<std::uint64_t>();
-                need(value > 0 && value <= (512ULL << 20) && value <= bytes - total,
-                     "QNX_IMPORT_SEGMENT_SIZE");
-                total += value;
-            }
-
-            need(total == bytes, "QNX_IMPORT_SEGMENT_EXTENT");
-        }
-
-        need(needed <= std::numeric_limits<std::uint64_t>::max() - packed,
-             "QNX_IMPORT_SPACE_OVERFLOW");
-        needed += packed;
-    }
-
-    require_disk_space("QNX_IMPORT_DISK_PREFLIGHT", output.parent_path(), needed - reserve,
-                       reserve);
+    require_disk_space("QNX_IMPORT_DISK_PREFLIGHT", output.parent_path(),
+                       recipe.required_bytes - reserve, reserve);
     need(std::filesystem::create_directory(output), "QNX_IMPORT_CREATE");
     ensure_private_directory(output);
     const auto stage = output / (".stage-" + random_token());
@@ -196,7 +94,7 @@ Json import_qnx_update(const std::filesystem::path &file, std::string_view archi
     std::map<std::string, std::filesystem::path> staged_entries;
     std::vector<ZipTreeEntry> batch;
 
-    for (const auto &name : selected) {
+    for (const auto &name : recipe.selected) {
         const auto path = stage / ("entry-" + std::to_string(batch.size()));
         staged_entries.emplace(name, path);
         batch.push_back({name, path, entries.at(name).bytes});

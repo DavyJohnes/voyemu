@@ -1,5 +1,6 @@
 #include "qnx_update_import.hpp"
 #include "cli_messages.hpp"
+#include "error.hpp"
 #include "os/library.hpp"
 #include "os/platform.hpp"
 #include "process.hpp"
@@ -89,13 +90,13 @@ void zip(const std::filesystem::path &file,
     check(bool(output), "fixture ZIP write");
 }
 
-template <class Function> void rejects(Function function) {
+template <class Function> void rejects(Function function, std::string_view code = {}) {
     bool failed = false;
 
     try {
         function();
-    } catch (const std::exception &) {
-        failed = true;
+    } catch (const std::exception &error) {
+        failed = code.empty() || message_code(error.what()) == code;
     }
 
     check(failed, "invalid import accepted");
@@ -211,15 +212,31 @@ int main(int argc, char **argv) {
         rejects([&] {
             run(definitions, "raw");
         });
-        rejects([&] {
-            run(definitions, "bad-pin", std::string(64, '0'));
-        });
+        rejects(
+                [&] {
+                    run(definitions, "bad-pin", std::string(64, '0'));
+                },
+                "ZIP_PIN");
         check(!std::filesystem::exists(root / "bad-pin"), "archive SHA before writes");
+        members.push_back(members.front());
+        zip(archive, members);
+        rejects(
+                [&] {
+                    run(definitions, "duplicate-archive", sha256_file(archive));
+                },
+                "ZIP_LAYOUT");
+        check(!std::filesystem::exists(root / "duplicate-archive"),
+              "duplicate ZIP entry publishes nothing");
+        members.pop_back();
+        zip(archive, members);
+
         wrong = definitions;
         wrong["hyp_la.img"]["sha256"] = std::string(64, '0');
-        rejects([&] {
-            run(wrong, "bad-image");
-        });
+        rejects(
+                [&] {
+                    run(wrong, "bad-image");
+                },
+                "QNX_IMPORT_RAW_SHA");
         check(!std::filesystem::exists(root / "bad-image"), "transaction rollback");
         wrong = definitions;
         wrong["hyp_la.img"]["update"]["entries"] = Json::array({"../hyp_la.img"});
@@ -323,6 +340,24 @@ int main(int argc, char **argv) {
         });
         check(!std::filesystem::exists(root / "wrong-segment-count"),
               "wrong segment count before write");
+        wrong = segmented;
+        wrong["hyp_la.img"]["update"]["entries"][1] = wrong["hyp_la.img"]["update"]["entries"][0];
+        rejects(
+                [&] {
+                    run(wrong, "duplicate-recipe-entry", segmented_pin);
+                },
+                "QNX_IMPORT_ENTRY_PIN");
+        check(!std::filesystem::exists(root / "duplicate-recipe-entry"),
+              "duplicate recipe entry publishes nothing");
+        wrong = segmented;
+        wrong["hyp_la.img"]["update"]["segment_bytes"][0] = (512ULL << 20) + 1;
+        rejects(
+                [&] {
+                    run(wrong, "segment-over-limit", segmented_pin);
+                },
+                "QNX_IMPORT_SEGMENT_SIZE");
+        check(!std::filesystem::exists(root / "segment-over-limit"),
+              "oversized recipe segment publishes nothing");
         members.back().second = packed + packed;
         zip(archive, members);
         const auto trailing_pin = sha256_file(archive);
