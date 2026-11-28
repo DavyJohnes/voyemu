@@ -4458,16 +4458,22 @@ int main(int argc, char **argv) try {
             std::ofstream(root / "repair-required")
                     << "confirmed secondary display lost after readiness";
             require(wait(
-                            [&](const Json &value) {
-                                const auto &android = value["deliveries"]["android"];
+                            [&](const Json &) {
+                                if (read_private_json(root / "readiness-probes.json")
+                                            .value("wake", 0) != 2) {
+                                    return false;
+                                }
 
-                                return read_private_json(root / "readiness-probes.json")
-                                                       .value("wake", 0) == 2 &&
-                                       android.value("displays", Json::object())
+                                // The probe is written during the repair. An earlier status can
+                                // still describe the display before its loss.
+                                const auto observed = status();
+                                const auto &after = observed.at("deliveries").at("android");
+
+                                return after.value("displays", Json::object())
                                                        .value("status", std::string{}) ==
                                                "both_guest_displays_ready" &&
-                                       android.value("guest_acknowledged", false) &&
-                                       android.value("sequence", 0u) == latest_sequence;
+                                       after.value("guest_acknowledged", false) &&
+                                       after.value("sequence", 0u) == latest_sequence;
                             },
                             recovery_ms),
                     "ready to lost display failed owned rate-limited repair");
@@ -4482,12 +4488,16 @@ int main(int argc, char **argv) try {
             std::ofstream(root / "systemui-repair-required")
                     << "secondary remains present but OEM bars disappeared";
             require(wait(
-                            [&](const Json &value) {
-                                const auto &android = value["deliveries"]["android"];
+                            [&](const Json &) {
+                                if (read_private_json(root / "readiness-probes.json")
+                                            .value("systemui_start", 0) <= bar_starts) {
+                                    return false;
+                                }
 
-                                return read_private_json(root / "readiness-probes.json")
-                                                       .value("systemui_start", 0) > bar_starts &&
-                                       android.value("systemui", Json::object())
+                                const auto observed = status();
+                                const auto &android = observed.at("deliveries").at("android");
+
+                                return android.value("systemui", Json::object())
                                                        .value("status", std::string{}) ==
                                                "both_OEM_bars_visible" &&
                                        android.value("displays", Json::object())
