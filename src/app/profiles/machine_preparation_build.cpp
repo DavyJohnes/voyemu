@@ -42,13 +42,17 @@ std::map<std::string, std::string> checked_android_boot_pins(const std::filesyst
          "machine boot parameters differ from their vbmeta digest");
     std::string stock = parameters;
 
-    for (auto at = stock.find(digest); at != std::string::npos; at = stock.find(digest, at)) {
+    for (auto at = stock.find(digest); at != std::string::npos;
+         at = stock.find(digest, at + digest.size())) {
         stock.replace(at, digest.size(), clean.vbmeta_digest);
     }
 
     need(sha256_bytes(stock) == pins.at(name),
          "machine boot parameters differ from the stock ones beyond the vbmeta digest");
-    const auto chain = android_vbmeta_chain(raw_disk_reader(seed / "android/system.img"),
+    const auto &image = android.at("images").at("system.img");
+    const auto system = seed / portable_system_image_file(image, android_candidate_api(definition));
+    ordinary(system);
+    const auto chain = android_vbmeta_chain(raw_disk_reader(system),
                                             android_vbmeta_partitions(definition.at("android")));
     need(chain.digest == digest, "machine vbmeta digest differs from its system image");
     pins[name] = pin;

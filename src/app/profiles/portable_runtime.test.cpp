@@ -232,8 +232,12 @@ void sparse_copy_checks(const std::filesystem::path &root) {
 
 // A machine on a base that binds a vbmeta digest boots with the stock boot parameters carrying the
 // digest of the vbmeta chain of its own system image; no key of the host takes part.
-void vbmeta_boot_pin_checks(const std::filesystem::path &root) {
-    const auto seed = root / "vbmeta-boot-seed";
+void vbmeta_boot_pin_checks(const std::filesystem::path &root,
+                            const std::filesystem::path &executable, bool publication = false) {
+    const auto install = root / "vbmeta-boot-install";
+    constexpr std::string_view profile = "free-11-chinese-20260731-7.3.1";
+    const auto machine = machine_identity(profile, "");
+    const auto seed = install / "machines" / profile;
 
     ensure_private_directory(seed / "android");
     const auto stock = vbmeta_fixture::disk(0), remounted = vbmeta_fixture::disk(1);
@@ -261,23 +265,72 @@ void vbmeta_boot_pin_checks(const std::filesystem::path &root) {
     };
     write("system.img", remounted.bytes);
     write(name, machine_parameters);
-    Json manifest = {{"profile", "synthetic-vbmeta"},
+    const auto image = [](const auto &file, const auto &bytes) {
+        return Json{{"file", file}, {"bytes", bytes.size()}, {"sha256", sha256_bytes(bytes)}};
+    };
+    Json manifest = {{"profile", profile},
                      {"android",
                       {{"api", 30},
                        {"abi", "x86_64"},
+                       {"images", {{"system.img", image("android/system.img", remounted.bytes)}}},
                        {"vbmeta_digest", machine_chain.digest},
                        {"boot_files",
                         {{name,
                           {{"file", "android/" + name},
                            {"sha256", sha256_bytes(machine_parameters)},
                            {"bytes", machine_parameters.size()}}}}}}}};
-    const Json definition = {{"id", "synthetic-vbmeta"},
+    const Json definition = {{"id", profile},
                              {"target",
                               {{"name", "x86"},
                                {"guestAbi", "x86_64"},
                                {"preparation", "sdk"},
                                {"androidBase", "synthetic-base"}}},
                              {"android", base}};
+
+    if (publication) {
+        write_private_json(seed / "profile.json", definition);
+        manifest["schema"] = 1;
+        manifest["kind"] = "portable-guest-runtime";
+        manifest["profile_sha256"] = sha256_file(seed / "profile.json");
+        const auto runtime = seed / "runtime.json";
+        write_private_json(runtime, manifest);
+        const auto accepted = sha256_file(runtime);
+        const auto input = install / "candidate.img";
+        std::ofstream(input, std::ios::binary) << stock.bytes;
+        const auto source_sha = sha256_file(input);
+        const auto sdk = install / ".local/toolchains/native-sdk";
+        const auto tool = sdk / "emulator" / ("qemu-img" + std::string(os::executable_suffix));
+        ensure_private_directory(tool.parent_path());
+        std::filesystem::copy_file(executable, tool);
+        write_private_json(
+                install / ".local/machines" / profile / "android-launch.json",
+                {{"machine", (seed / "android").string()}, {"android_sdk_root", sdk.string()}});
+#ifdef _WIN32
+        _putenv_s("VOYEMU_SYSTEM_UPGRADE_FIXTURE", "1");
+#else
+        setenv("VOYEMU_SYSTEM_UPGRADE_FIXTURE", "1", 1);
+#endif
+        bool refused = false;
+        try {
+            (void)publish_machine_android_system(
+                    install, profile, machine, accepted, input, source_sha, stock.bytes.size(),
+                    [] {}, {{"path", tool.string()}, {"sha256", sha256_file(tool)}}, Json(), 0);
+        } catch (const VoyemuError &error) {
+            refused = std::string_view(error.what()).find("vbmeta digest") != std::string::npos;
+        }
+
+#ifdef _WIN32
+        _putenv_s("VOYEMU_SYSTEM_UPGRADE_FIXTURE", "");
+#else
+        unsetenv("VOYEMU_SYSTEM_UPGRADE_FIXTURE");
+#endif
+        check(refused && sha256_file(runtime) == accepted &&
+                      !std::filesystem::exists(seed / "android/system-versions" / source_sha),
+              "x86 upgrade must reject a different vbmeta chain before publication");
+
+        return;
+    }
+
     auto expected = portable_clean_boot_pins(base);
     expected[name] = sha256_bytes(machine_parameters);
     check(checked_android_boot_pins(seed, definition, manifest) == expected,
@@ -312,6 +365,34 @@ void vbmeta_boot_pin_checks(const std::filesystem::path &root) {
     // The digest is that of the system image the machine carries.
     write("system.img", stock.bytes);
     check(rejected([](Json &) {}), "machine accepted a system image of another vbmeta chain");
+    const auto versions = seed / "android/system-versions";
+    const auto versioned = [&](const std::string &bytes) {
+        const auto sha = sha256_bytes(bytes);
+        ensure_private_directory(versions / sha);
+        write("system-versions/" + sha + "/system.img", bytes);
+
+        return image("android/system-versions/" + sha + "/system.img", bytes);
+    };
+    const auto incorrect = versioned(stock.bytes);
+    write("system.img", remounted.bytes);
+    check(rejected([&](Json &android) {
+              android["images"]["system.img"] = incorrect;
+          }),
+          "machine accepted a versioned system with a different vbmeta chain");
+
+    manifest["android"]["images"]["system.img"] = versioned(remounted.bytes);
+    write("system.img", stock.bytes);
+    check(checked_android_boot_pins(seed, definition, manifest) == expected,
+          "machine checked the old system image instead of the selected version");
+
+    manifest["android"]["images"]["system.img"] = incorrect;
+    manifest["android"]["vbmeta_digest"] = stock_chain.digest;
+    manifest["android"]["boot_files"][name] = image("android/" + name, stock_parameters);
+    write(name, stock_parameters);
+    expected[name] = sha256_bytes(stock_parameters);
+    check(checked_android_boot_pins(seed, definition, manifest) == expected,
+          "machine boot parameters with the stock digest must validate");
+
     // A base that binds no digest keeps its stock boot parameters.
     auto unbound = definition;
     unbound["android"]["clean_base"].erase("vbmeta_digest");
@@ -2380,6 +2461,27 @@ void qinggan11_development_activation_checks(const std::filesystem::path &root,
 
 int main(int argc, char **argv) {
     try {
+        const std::string_view option = argc == 2 ? argv[1] : "";
+
+        if (option == "--vbmeta-boot-pins-only" || option == "--vbmeta-publication-only") {
+            const auto root = std::filesystem::canonical(std::filesystem::current_path()) /
+                              ".local/build/tmp" / ("vbmeta-regression-" + random_token());
+            ensure_private_directory(root);
+            struct Cleanup {
+                std::filesystem::path path;
+
+                ~Cleanup() {
+                    std::error_code error;
+                    std::filesystem::remove_all(path, error);
+                }
+            } cleanup{root};
+            vbmeta_boot_pin_checks(root, std::filesystem::canonical(argv[0]),
+                                   option == "--vbmeta-publication-only");
+            std::cout << "Portable vbmeta boot pins passed\n";
+
+            return 0;
+        }
+
         if (argc == 2 && std::string_view(argv[1]) == "--passion-wheel-refresh-only") {
             const auto scratch = std::filesystem::canonical(std::filesystem::path(__FILE__))
                                          .parent_path()
@@ -3095,7 +3197,9 @@ int main(int argc, char **argv) {
             passion_wheel_refresh_checks(root);
             passion_system_upgrade_checks(root, std::filesystem::canonical(argv[0]));
             sparse_copy_checks(root);
-            vbmeta_boot_pin_checks(root);
+            vbmeta_boot_pin_checks(root, std::filesystem::canonical(argv[0]));
+            vbmeta_boot_pin_checks(root / "vbmeta-upgrade", std::filesystem::canonical(argv[0]),
+                                   true);
             undeclared_android_checks(root);
         }
 

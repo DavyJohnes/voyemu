@@ -1,3 +1,4 @@
+#include "android_boot_pins.hpp"
 #include "portable_runtime_internal.hpp"
 
 // Publishes refreshed parts of a prepared machine: the UI observer, the Android system and the QNX
@@ -437,6 +438,17 @@ Json publish_machine_android_system(const std::filesystem::path &root, std::stri
                  std::filesystem::file_size(source) == source_bytes,
          "bounded candidate system required");
     const auto source_identity = checked_file(source, source_sha);
+
+    // A system-only update keeps the machine's boot parameters.
+    const auto &android = manifest.at("android");
+
+    if (android.contains("vbmeta_digest")) {
+        const auto chain = android_vbmeta_chain(
+                raw_disk_reader(source), android_vbmeta_partitions(definition.at("android")));
+        need(chain.digest == android.at("vbmeta_digest").get<std::string>(),
+             "replacement system vbmeta digest differs from retained boot parameters");
+    }
+
     // Capture all accepted files, including QNX resources and every writable app
     // disk. Only new generation names and runtime.json may change in this operation.
     std::map<std::filesystem::path, std::pair<Json, std::string>> preserved;
