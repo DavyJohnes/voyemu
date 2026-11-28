@@ -361,6 +361,20 @@ Json materialize_qnx_originals(const std::filesystem::path &root, std::string_vi
     return result;
 }
 
+void detail::run_vehicle_capture_helper(const ProcessSpec &command,
+                                        const std::filesystem::path &stage) {
+    const auto result = execute_artifact_preparation(command, 3600000, 1 << 20);
+    std::ofstream log(stage / "helper.log", std::ios::binary);
+
+    log << result.output;
+    log.close();
+
+    if (result.timed_out || result.exit_code != 0) {
+        throw VoyemuError("VEHICLE_CAPTURE_FAILED",
+                          "partial receipt retained; inspect " + (stage / "helper.log").string());
+    }
+}
+
 Json capture_vehicle_inputs(const std::filesystem::path &root, std::string_view profile,
                             const std::string &serial, const std::filesystem::path &jdk,
                             bool offline) {
@@ -419,15 +433,7 @@ Json capture_vehicle_inputs(const std::filesystem::path &root, std::string_view 
     command.environment = {{"JDK_JAVA_OPTIONS", ""},   {"JAVA_TOOL_OPTIONS", ""},
                            {"_JAVA_OPTIONS", ""},      {"CLASSPATH", ""},
                            {"TMPDIR", stage.string()}, {"ANDROID_TMP", stage.string()}};
-    const auto result = execute(command, 3600000, 1 << 20);
-    std::ofstream log(stage / "helper.log", std::ios::binary);
-    log << result.output;
-    log.close();
-
-    if (result.timed_out || result.exit_code != 0) {
-        throw VoyemuError("VEHICLE_CAPTURE_FAILED",
-                          "partial receipt retained; inspect " + (stage / "helper.log").string());
-    }
+    detail::run_vehicle_capture_helper(command, stage);
 
     if (sha256_file(java) != tools.runtime.java_sha256 ||
         java_preparation_classpath(root, tools.runtime) != classpath ||

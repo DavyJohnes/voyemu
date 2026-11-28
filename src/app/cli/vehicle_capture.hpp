@@ -1,6 +1,11 @@
 #pragma once
 #include "model.hpp"
 namespace voyemu {
+struct ProcessSpec;
+namespace detail {
+// Runs the owned vehicle helper and retains its bounded process output.
+void run_vehicle_capture_helper(const ProcessSpec &command, const std::filesystem::path &stage);
+} // namespace detail
 // Materializes only missing profile-pinned IMG files from a local owner update.zip.
 Json materialize_qnx_originals(const std::filesystem::path &root, std::string_view profile,
                                const std::filesystem::path &jdk = {}, bool offline = false,

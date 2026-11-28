@@ -84,6 +84,17 @@ void zip(const std::filesystem::path &file, const Json &originals) {
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--capture-helper-fixture") {
+            const auto stage = std::filesystem::path(argv[2]);
+            write_private_json(stage / "result.json", {{"schema", 1},
+                                                       {"profile", "fixture"},
+                                                       {"vehicle_modified", false},
+                                                       {"runtime_accepted", false}});
+            std::cout << "capture fixture ran\n";
+
+            return 0;
+        }
+
         if (argc == 4 && std::string_view(argv[1]) == "--cache") {
             std::cout << materialize_qnx_originals(std::filesystem::canonical(argv[2]), argv[3], {},
                                                    true)
@@ -130,6 +141,24 @@ int main(int argc, char **argv) {
                 std::filesystem::remove_all(p, e);
             }
         } cleanup{root};
+
+        const auto helper_stage = root / "capture-helper";
+        ensure_private_directory(helper_stage);
+        ProcessSpec helper;
+        helper.executable = std::filesystem::canonical(argv[0]);
+        helper.directory = root;
+        helper.arguments = {"--capture-helper-fixture", helper_stage.string()};
+        detail::run_vehicle_capture_helper(helper, helper_stage);
+        const auto response = read_private_json(helper_stage / "result.json");
+        std::ifstream helper_log(helper_stage / "helper.log");
+        std::string line;
+        std::getline(helper_log, line);
+
+        if (response.at("profile") != "fixture" || response.at("vehicle_modified") != false ||
+            response.at("runtime_accepted") != false || line != "capture fixture ran") {
+            throw std::runtime_error("vehicle capture helper did not produce its response and log");
+        }
+
         const auto old_id = "test-qinggan11";
         const auto old_dir = root / "profiles" / old_id;
         ensure_private_directory(old_dir);
