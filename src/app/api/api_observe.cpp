@@ -580,6 +580,8 @@ Json Api::dispatch_observe(const std::string &op, const Json &request, Clock::ti
             }
         }
 
+        record.erase("request_sha256");
+
         return record;
     }
 

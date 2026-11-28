@@ -3477,6 +3477,67 @@ int main(int argc, char **argv) try {
         assert(large_api.call(large_patch) == large_response && calls == large_calls);
     }
     {
+        auto update = request("vehicle.set");
+        update["expected_revision"] = session.handle({{"op", "status"}}).at("revision");
+        update["values"] = {{"speed", 88}};
+        const auto scope = "session:" + id;
+        const auto key = sha256_bytes(Json::array({scope, update.at("request_id")}).dump());
+        const auto automation = root / ".local/build/automation";
+        const auto blocked = automation / "admissions" / (key + ".pending");
+        unsigned applied = 0;
+        auto interrupted = transport;
+        interrupted.control = [&](const auto &endpoint, const Json &op, int timeout) {
+            const auto reply = transport.control(endpoint, op, timeout);
+
+            if (op.at("op") == "patch") {
+                assert(reply.at("ok") == true);
+                ++applied;
+                // Admission is reserved by this point. A stale staging file prevents only
+                // the second terminal write, while both receipt paths remain readable.
+                write_private_json(blocked, Json::object());
+            }
+
+            return reply;
+        };
+        api::Api interrupted_api(root, "unused-cli", interrupted);
+        const auto response = interrupted_api.call(update);
+        auto lookup = request("operation.get");
+        lookup["target"] = {{"request_id", update.at("request_id")}};
+        const auto saved = interrupted_api.call(lookup).at("result");
+        assert(saved.at("status") == "terminal" && saved.at("outcome") == "completed" &&
+               saved.at("admission_status") == "pending" && saved.at("response").at("ok") == true &&
+               !saved.contains("request_sha256") && applied == 1);
+        assert(response == saved.at("response"));
+        verify_terminal(interrupted_api, update, response, "completed");
+        assert(interrupted_api.call(update) == response && applied == 1);
+
+        auto different = update;
+        different["values"]["speed"] = 89;
+        assert(interrupted_api.call(different).at("error").at("code") == "REQUEST_CONFLICT" &&
+               applied == 1);
+
+        const auto mirror_path = automation / "operations" /
+                                 (response.at("operation_id").get<std::string>() + ".json");
+        const auto mirror = read_private_json(mirror_path, 8 * 1024 * 1024 + 32768);
+
+        auto foreign = mirror;
+        foreign["scope"] = "session:" + random_token();
+        auto mismatched = mirror;
+        mismatched["request_sha256"] = std::string(64, '0');
+        auto unproved = mirror;
+        unproved.erase("request_sha256");
+
+        for (const auto &unverified : {foreign, mismatched, unproved}) {
+            write_private_json(mirror_path, unverified);
+            const auto pending = interrupted_api.call(update).at("error");
+            assert(pending.at("code") == "OPERATION_PENDING_UNKNOWN" &&
+                   pending.at("outcome") == "unknown" && applied == 1);
+        }
+
+        write_private_json(mirror_path, mirror);
+        assert(std::filesystem::remove(blocked));
+    }
+    {
         const auto saturation = [](const char *message) {
             return Json{{"ok", false}, {"error", message}};
         };

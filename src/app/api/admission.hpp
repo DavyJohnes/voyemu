@@ -8,6 +8,7 @@ struct AdmissionResult {
     std::string operation_id;
     std::string status;
     std::optional<Json> response;
+    std::string request_sha256;
 };
 // Private durable action receipts. No lock survives a call to this store.
 class AdmissionStore {

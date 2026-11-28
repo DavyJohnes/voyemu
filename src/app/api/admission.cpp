@@ -41,7 +41,7 @@ void atomic_state(Reservation &reservation, const Json &state) {
 
 AdmissionResult existing(Reservation &lock, const std::string &name,
                          const std::optional<std::string> &expected) {
-    AdmissionResult result{false, name.substr(0, 32), "unknown", std::nullopt};
+    AdmissionResult result{false, name.substr(0, 32), "unknown", std::nullopt, {}};
     auto raw = lock.read_reservation();
     Json reservation;
 
@@ -60,6 +60,7 @@ AdmissionResult existing(Reservation &lock, const std::string &name,
         throw VoyemuError("REQUEST_CONFLICT", "request_id already used with a different payload");
     }
 
+    result.request_sha256 = reservation["digest"].get<std::string>();
     result.status = "pending";
     const auto text = lock.read_state();
 
@@ -115,7 +116,7 @@ AdmissionResult AdmissionStore::begin(const std::string &scope, const std::strin
             lock,
             Json{{"operation_id", name.substr(0, 32)}, {"digest", hash}, {"status", "pending"}});
 
-    return {true, name.substr(0, 32), "pending", std::nullopt};
+    return {true, name.substr(0, 32), "pending", std::nullopt, std::move(hash)};
 }
 
 std::optional<AdmissionResult> AdmissionStore::lookup(const std::string &scope,

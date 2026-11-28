@@ -150,6 +150,55 @@ std::string terminal_outcome(const Json &response) {
     return "unknown";
 }
 
+constexpr std::size_t operation_record_limit = 8 * 1024 * 1024 + 32768;
+
+static std::optional<Json> read_terminal_operation_response(const std::filesystem::path &path,
+                                                            const Json &request,
+                                                            const std::string &scope,
+                                                            const AdmissionResult &reservation) {
+    try {
+        auto record = read_private_json(path, operation_record_limit);
+        const auto &request_id = request.at("request_id");
+
+        if (!record.at("schema").is_number_integer() || record.at("schema") != 1 ||
+            record.at("status") != "terminal" ||
+            record.at("operation_id") != reservation.operation_id ||
+            record.at("request_id") != request_id || record.at("op") != request.at("op") ||
+            record.at("scope") != scope || reservation.request_sha256.empty() ||
+            record.at("request_sha256") != reservation.request_sha256 ||
+            record.value("profile", Json()) != request.value("profile", Json()) ||
+            record.value("machine", Json()) != request.value("machine", Json())) {
+            return std::nullopt;
+        }
+
+        if (record.at("op") == "session.restart") {
+            const auto &session = request.at("session");
+
+            if (record.at("session_id") != session.at("id") ||
+                record.at("ownership_sha256") != sha256_bytes(text(session, "ownership_id"))) {
+                return std::nullopt;
+            }
+        }
+
+        auto &response = record.at("response");
+
+        if (!response.at("schema").is_number_integer() || response.at("schema") != 1 ||
+            response.at("request_id") != request_id ||
+            response.at("operation_id") != reservation.operation_id ||
+            !response.at("ok").is_boolean() ||
+            (response.at("ok").get<bool>() ? !response.contains("result")
+                                           : !response.at("error").is_object()) ||
+            record.at("outcome") != terminal_outcome(response)) {
+            return std::nullopt;
+        }
+
+        return std::move(response);
+    } catch (const std::exception &) {
+        // An unreadable or incomplete mirror cannot override the pending reservation.
+        return std::nullopt;
+    }
+}
+
 Json error(const std::exception_ptr &failure, bool contacted, bool dispatched) {
     std::string message, code(failure_code(failure));
     std::optional<Json> details;
@@ -1438,7 +1487,7 @@ Json Api::call(const Json &supplied) {
     // Destruction releases the private wheel lease before the global writer.
     std::unique_ptr<Lock> wheel_lease, cancellation_gate;
     std::unique_ptr<AdmissionStore> admission;
-    std::string scope, request_id;
+    std::string scope, request_id, request_sha256;
     bool admitted = false, public_ui = false;
 
     contacted_ = false;
@@ -1476,6 +1525,14 @@ Json Api::call(const Json &supplied) {
                 }
 
                 if (state.status == "pending") {
+                    const auto mirror = root_ / ".local/build/automation/operations" /
+                                        (state.operation_id + ".json");
+
+                    if (auto saved = read_terminal_operation_response(mirror, request, scope,
+                                                                      state)) {
+                        return std::move(*saved);
+                    }
+
                     throw VoyemuError("OPERATION_PENDING_UNKNOWN",
                                       "action is already admitted; query operation.get");
                 }
@@ -1484,6 +1541,7 @@ Json Api::call(const Json &supplied) {
             }
 
             admitted = true;
+            request_sha256 = std::move(state.request_sha256);
         }
 
         request["operation_id"] = response.at("operation_id");
@@ -1504,6 +1562,7 @@ Json Api::call(const Json &supplied) {
 
             if (admitted) {
                 pending["scope"] = scope;
+                pending["request_sha256"] = request_sha256;
             }
 
             for (const char *key : {"profile", "ownership_id", "machine"}) {
@@ -1612,13 +1671,16 @@ Json Api::call(const Json &supplied) {
         response["elapsed_ms"] = (monotonic_us() - start) / 1000.;
     }
 
+    bool terminal_saved = false;
+
     if (!operation_path.empty()) {
         try {
             auto terminal = read_private_json(operation_path);
             terminal["status"] = "terminal";
             terminal["response"] = response;
             terminal["outcome"] = terminal_outcome(response);
-            write_private_json(operation_path, terminal, 8 * 1024 * 1024 + 32768);
+            write_private_json(operation_path, terminal, operation_record_limit);
+            terminal_saved = true;
         } catch (const std::exception &) {
             response["ok"] = false;
             response["error"] = {
@@ -1634,13 +1696,16 @@ Json Api::call(const Json &supplied) {
             admission->complete(scope, request_id, response.at("operation_id").get<std::string>(),
                                 response);
         } catch (const std::exception &) {
-            response["ok"] = false;
-            response["error"] = {
-                    {"code", "TEST_OPERATION_RECORD"},
-                    {"message",
-                     "Action receipt could not be committed; this request must not be replayed"},
-                    {"retryable", false},
-                    {"outcome", "unknown"}};
+            // A committed terminal operation record survives a secondary admission write failure.
+            if (!terminal_saved) {
+                response["ok"] = false;
+                response["error"] = {
+                        {"code", "TEST_OPERATION_RECORD"},
+                        {"message",
+                         "Action receipt could not be committed; this request must not be replayed"},
+                        {"retryable", false},
+                        {"outcome", "unknown"}};
+            }
         }
     }
 
