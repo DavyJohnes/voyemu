@@ -6,8 +6,10 @@
 #include "os/fs.hpp"
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <cstring>
 #include <limits>
+#include <random>
 #include <stdexcept>
 #include <string>
 
@@ -131,11 +133,31 @@ struct Writer::Impl {
 };
 
 Writer::Writer(const std::filesystem::path &path) : impl_(std::make_unique<Impl>()) {
-    const auto pending = std::filesystem::path(path.string() + ".pending");
-
     if (std::filesystem::exists(path) || std::filesystem::is_symlink(path)) {
         throw VoyemuError("FRAME_TRANSPORT", "Frame producer already exists");
     }
+
+    // An interrupted writer can leave its staging name behind in this session.
+    std::random_device random;
+    const auto high = std::uint64_t(random()) << 32;
+    std::array<char, 16> suffix{};
+    const auto end =
+            std::to_chars(suffix.data(), suffix.data() + suffix.size(), high | random(), 16).ptr;
+    // Keep the sibling name within the length of frame.bgra.pending on Windows.
+    const auto pending = path.parent_path() / (".f" + std::string(suffix.data(), end));
+    struct PendingCleanup {
+        Mapping &map;
+        const std::filesystem::path &name;
+        bool published = false;
+
+        ~PendingCleanup() {
+            if (!published && map.view.current(name) == os::FileView::Identity::same) {
+                map.reset(); // Windows can remove the file once the view is closed.
+                std::error_code ignored;
+                std::filesystem::remove(name, ignored);
+            }
+        }
+    } cleanup{impl_->map, pending};
 
     impl_->map.open(pending, true);
     auto &h = impl_->map.header();
@@ -150,8 +172,14 @@ Writer::Writer(const std::filesystem::path &path) : impl_(std::make_unique<Impl>
     h.slot_bytes = slot_bytes;
     release(h.magic_value, magic);
 
+    if (!impl_->map.current(pending)) {
+        throw VoyemuError("FRAME_TRANSPORT", "Frame pending ownership");
+    }
+
     switch (os::publish_new_name(pending, path)) {
     case os::Publication::published:
+        cleanup.published = true;
+
         return;
     case os::Publication::publish_failed:
         throw VoyemuError("FRAME_TRANSPORT", "Frame backing publish");

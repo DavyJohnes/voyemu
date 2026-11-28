@@ -168,6 +168,12 @@ int main() try {
     std::filesystem::rename(path, archived);
     assert(!cached.read_latest());
     invalidate(path);
+    // A worker interrupted before publishing can leave this legacy staging file in the session.
+    auto abandoned = path;
+    abandoned += ".pending";
+    Cleanup abandoned_cleanup{abandoned};
+    std::ofstream(abandoned, std::ios::binary) << "incomplete backing";
+
     {
         Writer successor(path);
         assert(!cached.read_latest(14) && cached.invalidated());
@@ -178,6 +184,13 @@ int main() try {
                restarted->bgra == a && !cached.invalidated());
         assert(!cached.read_latest(1) && !cached.invalidated());
     }
+    std::string abandoned_bytes;
+    {
+        std::ifstream pending(abandoned, std::ios::binary);
+        std::getline(pending, abandoned_bytes);
+    }
+    assert(abandoned_bytes == "incomplete backing" &&
+           std::filesystem::file_size(abandoned) == abandoned_bytes.size());
     // Replacement also reopens when a reader did not observe the missing-file gap.
     // Rename permits replacement while Windows readers still hold the old file open.
     const auto retired = std::filesystem::path(path.string() + ".retired");
