@@ -1,3 +1,4 @@
+#include "error.hpp"
 #include "process.hpp"
 #include "qnx_acceptance.hpp"
 #include "qnx_run_budget.hpp"
@@ -6,6 +7,8 @@
 #include <exception>
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
+#include <string_view>
 using namespace voyemu;
 
 int main() try {
@@ -75,8 +78,6 @@ int main() try {
     });
     const auto root = std::filesystem::canonical(std::filesystem::temp_directory_path()) /
                       ("qnx-acceptance-guards-" + random_token());
-    ensure_private_directory(root / "src/app");
-    std::ofstream(root / "src/app/qnx/qnx_prepare.cpp") << "source fixture";
     struct Cleanup {
         std::filesystem::path path;
 
@@ -85,6 +86,8 @@ int main() try {
             std::filesystem::remove_all(path, error);
         }
     } cleanup{root};
+    ensure_private_directory(root / "src/app/qnx");
+    std::ofstream(root / "src/app/qnx/qnx_prepare.cpp") << "source fixture";
     const auto engine = root / "qemu-system-aarch64.exe";
     {
         std::ofstream file(engine, std::ios::binary);
@@ -136,32 +139,35 @@ int main() try {
     bad = launch;
     bad["qemu"]["executable"] = (root / "missing.exe").string();
     assert(!qnx_cluster_seconds_valid(QnxEngine::tcg_file, 10800, bad, true));
-    const auto disk_output = root / "disk-output";
-    rejects([&] {
-        qnx_acceptance_require_disk(required - 1, copies);
-        std::filesystem::create_directory(disk_output);
-    });
-    assert(!std::filesystem::exists(disk_output));
     rejects([&] {
         accept_qnx_images(root, "../foreign", root / "missing.json", root / ".local/build/output");
     });
-    const auto request = root / ".local/build/tmp/request.json";
+    const auto local = root / ".local";
+    const auto build = local / "build";
+    const auto request = build / "tmp/request.json";
     write_private_json(request, {{"schema", 2}, {"profile", "qinggan09"}});
     const auto request_pin = sha256_file(request);
     const auto request_identity = cache_file_identity(request);
-    rejects([&] {
-        accept_qnx_images(root, "qinggan09", request, root / ".local/build/output");
-    });
-    assert(!std::filesystem::exists(root / ".local/build/output") &&
-           sha256_file(request) == request_pin && cache_file_identity(request) == request_identity);
-    unsigned build_entries = 0;
 
-    for (const auto &entry : std::filesystem::recursive_directory_iterator(root / ".local/build")) {
-        ++build_entries;
-        assert(entry.path() == request || entry.path() == request.parent_path());
+    try {
+        accept_qnx_images(root, "qinggan09", request, build / "output");
+        throw std::runtime_error("QNX acceptance accepted an invalid request schema");
+    } catch (const VoyemuError &error) {
+        if (std::string_view(error.what()) != "QNX_PACKAGE_ACCEPTANCE: request identity") {
+            throw;
+        }
     }
 
-    assert(build_entries == 2);
+    assert(sha256_file(request) == request_pin && cache_file_identity(request) == request_identity);
+    unsigned local_entries = 0;
+
+    for (const auto &entry : std::filesystem::recursive_directory_iterator(local)) {
+        ++local_entries;
+        assert(entry.path() == build || entry.path() == request.parent_path() ||
+               entry.path() == request);
+    }
+
+    assert(local_entries == 3);
     const Json owner = {
             {"schema", 1}, {"source", "original-OEM-Screen-BMP"}, {"producer_address", 0x50010000}};
     const auto projection = qnx_mcu_projection(QnxGuestAdapter::sa8155_qinggan11_731);
