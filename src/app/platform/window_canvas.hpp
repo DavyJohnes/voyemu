@@ -1,6 +1,18 @@
 #pragma once
 #include "media_window.hpp"
 namespace voyemu::media {
+struct WindowVisibility {
+    bool main, screens;
+
+    bool any() const {
+        return main || screens;
+    }
+
+    bool multimedia(bool screens_show_android) const {
+        return main || (screens && screens_show_android);
+    }
+};
+
 struct WindowCanvas {
     double design_width, design_height, logical_width, logical_height, scale_x, scale_y;
     VoyemuWindowRect content;

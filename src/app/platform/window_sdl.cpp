@@ -1778,6 +1778,13 @@ int App::run() {
     }
     bool captured_splash{}, captured_media{}, captured_after_input{}, captured_off{},
             captured_first{};
+    const bool screens_show_android =
+            std::any_of(extra_.begin(), extra_.end(), [](const auto &extra) {
+                return extra.screen.android_display.has_value();
+            });
+    const auto visible = [](SDL_Window *window) {
+        return window && !(SDL_GetWindowFlags(window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED));
+    };
     started_ = std::chrono::steady_clock::now();
     bool final_frame = false;
 
@@ -1817,11 +1824,11 @@ int App::run() {
             save_placement();
         }
 
-        const bool minimized = SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED;
+        const media::WindowVisibility windows{visible(window_), visible(screens_window_)};
 
         if (multimedia) {
             media_state_ = multimedia->snapshot();
-            multimedia->visible(!minimized);
+            multimedia->visible(windows.multimedia(screens_show_android));
 
             if (media_state_.stopped) {
                 closing_ = true;
@@ -1843,8 +1850,25 @@ int App::run() {
         const bool deadline = options_.smoke_seconds > 0 && elapsed() >= options_.smoke_seconds;
         final_frame = closing_ || deadline;
 
-        if (minimized && !final_frame) {
+        if (!windows.any() && !final_frame) {
             SDL_WaitEventTimeout(nullptr, 100);
+            continue;
+        }
+
+        const bool starting = media_state_.powered && !media_state_.ready;
+        const auto startup_seconds = startup_trigger_.update(starting, elapsed());
+
+        for (unsigned slot = 0; slot < startup_videos_.size(); ++slot) {
+            play_startup_video(slot, startup_seconds);
+        }
+
+        if (windows.screens || (final_frame && screens_window_)) {
+            upload_screen_frames();
+            draw_screens_window(starting, final_frame);
+        }
+
+        if (!windows.main && !final_frame) {
+            SDL_WaitEventTimeout(nullptr, 16);
             continue;
         }
 
@@ -1941,8 +1965,6 @@ int App::run() {
             displayed_ = {};
         }
 
-        upload_screen_frames();
-
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         int pixel_width = 0, pixel_height = 0, width = 0, height = 0;
@@ -1982,12 +2004,6 @@ int App::run() {
         ImGui::NewFrame();
         const auto displayed_qnx =
                 media_options_ && !ui_->frame_presentable(qnx_timestamp) ? 0 : sequence;
-        const auto startup_seconds =
-                startup_trigger_.update(media_state_.powered && !media_state_.ready, elapsed());
-
-        for (unsigned slot = 0; slot < startup_videos_.size(); ++slot) {
-            play_startup_video(slot, startup_seconds);
-        }
 
         // The video spans the whole cluster frame at any frame size, as the OEM player fills the
         // cluster display.
@@ -2051,10 +2067,6 @@ int App::run() {
         }
 
         SDL_RenderPresent(renderer_);
-
-        if (screens_window_) {
-            draw_screens_window(media_state_.powered && !media_state_.ready, final_frame);
-        }
 
         apply_shell_request();
 

@@ -11,6 +11,14 @@ static void need(bool yes, const char *message) {
 
 int main() {
     try {
+        const WindowVisibility rear_only{false, true}, restored{true, true}, hidden{false, false};
+        need(rear_only.any() && rear_only.multimedia(true),
+             "the visible rear screen keeps Android frames while the main window is minimized");
+        need(rear_only.any() && !rear_only.multimedia(false),
+             "the visible QNX HUD alone does not keep an Android stream");
+        need(restored.multimedia(false) && !hidden.any() && !hidden.multimedia(true),
+             "restoring the main window resumes capture and hiding both windows suspends it");
+
         // Actual historical Windows/WIC client was3024x1440, not requested3840x1440.
         const auto historical = window_canvas(100, true, 3024, 1440);
         need(bool(historical), "historical layout missing");
