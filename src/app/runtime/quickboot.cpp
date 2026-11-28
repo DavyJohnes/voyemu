@@ -181,6 +181,11 @@ Json android_quickboot_key(const Json &specification) {
         key["audio_startup_protocol"] = 1;
     }
 
+    // A machine with a distinct SDK display must leave its old headless checkpoint behind.
+    if (android_sdk_display_needs_full_engine(specification)) {
+        key["sdk_display_backend"] = "full";
+    }
+
     // Timer/accelerator state is part of the SDK snapshot migration format on Windows.
     if (os::host_windows) {
         key["backend_arguments"] = android_sdk_machine_arguments(

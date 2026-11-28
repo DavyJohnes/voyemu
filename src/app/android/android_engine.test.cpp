@@ -341,6 +341,44 @@ int main() {
             }
         }
 
+        // Both main screens fit the headless capture mode. A wider-aspect rear screen requires the
+        // normal SDK window agent while leaving the native Qt window hidden.
+        const auto display = [](const char *role, unsigned width, unsigned height) {
+            return Json{{"role", role},
+                        {"guest", "android"},
+                        {"width", width},
+                        {"height", height},
+                        {"density", 160}};
+        };
+        const auto primary = display("primary", 1920, 720);
+        const auto secondary = display("secondary", 1920, 720);
+        const std::vector<std::string> launch{"-no-window", "-qemu", "-no-window"};
+        const auto sdk_arguments = [&](const Json &displays) {
+            auto selected = launch;
+            android_sdk_hidden_window(
+                    selected, android_sdk_display_needs_full_engine({{"screens", displays}}));
+
+            return selected;
+        };
+
+        if (sdk_arguments(Json::array({primary, secondary, display("rear", 1600, 600)})) !=
+                    launch ||
+            sdk_arguments(Json::array(
+                    {primary,
+                     secondary,
+                     {{"role", "hud"}, {"guest", "qnx"}, {"width", 1280}, {"height", 720}}})) !=
+                    launch) {
+            throw std::runtime_error("headless-compatible display changed SDK backend");
+        }
+
+        const std::vector<std::string> full{"-qt-hide-window", "-qemu", "-no-window"};
+
+        if (sdk_arguments(Json::array({primary, secondary, display("rear", 1902, 540)})) != full ||
+            sdk_arguments(Json::array({primary, display("secondary", 2048, 768)})) != full ||
+            android_sdk_headless_backend(full)) {
+            throw std::runtime_error("native additional display geometry kept the headless SDK");
+        }
+
         // Preparation and start pass the same renderers; guest renders in software in the guest.
         static_assert(std::is_same_v<decltype(checked_android_renderer(std::string{"guest"})),
                                      std::string>);

@@ -1,4 +1,5 @@
 #include "media_wire.hpp"
+#include "error.hpp"
 #include <cassert>
 #include <cstring>
 #include <iostream>
@@ -171,6 +172,23 @@ int main() try {
     rejects([&] {
         decode_image(rear_image, {2, 1920, 720});
     });
+    // The pinned headless SDK delivered the requested display with the primary aspect ratio.
+    const GuestDisplay scaled_rear{2, 1440, 540};
+    const auto scaled_metadata = image_request(scaled_rear);
+    Bytes scaled_image{10, static_cast<std::uint8_t>(scaled_metadata.size())};
+    scaled_image.insert(scaled_image.end(), scaled_metadata.begin(), scaled_metadata.end());
+    scaled_image.insert(scaled_image.end(), {34, 128, 236, 189, 1});
+    scaled_image.resize(scaled_image.size() + scaled_rear.pixel_bytes(), 5);
+    try {
+        (void)decode_image(scaled_image, rear);
+        assert(false);
+    } catch (const voyemu::VoyemuError &error) {
+        assert(error.code() == "MEDIA_PROTO" &&
+               std::string_view(error.what())
+                               .find("stage=frame_shape width=1440 height=540 display=2") !=
+                       std::string_view::npos);
+    }
+
     const auto rear_signal = frame_change_request(rear, handle);
     Bytes rear_change{10, static_cast<std::uint8_t>(rear_signal.size())};
     rear_change.insert(rear_change.end(), rear_signal.begin(), rear_signal.end());

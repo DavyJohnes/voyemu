@@ -2,6 +2,7 @@
 #include "error.hpp"
 #include "os/platform.hpp"
 #include "process.hpp"
+#include "screens.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <functional>
@@ -73,9 +74,24 @@ inline bool android_sdk_headless_backend(const std::vector<std::string> &argumen
     return std::find(arguments.begin(), options_end, "-no-window") != options_end;
 }
 
-// The hidden SDK window: -no-window selects the headless engine, and a host audio driver that
-// only the full engine has hides the Qt window of that engine instead. Runs after the audio route
-// and before the engine identity; QEMU arguments after -qemu stay unchanged.
+// The pinned headless SDK fits every screenshot into the primary display's aspect and bounds.
+// The full SDK window agent supplies the dimensions of the requested secondary display.
+inline bool android_sdk_display_needs_full_engine(const Json &specification) {
+    if (!specification.contains("screens")) {
+        return false;
+    }
+
+    const auto screens = android_screens(specification.at("screens"));
+    const auto &primary = screens.front();
+
+    return std::ranges::any_of(screens, [&](const Screen &screen) {
+        return screen.width > primary.width || screen.height > primary.height ||
+               screen.width * primary.height != primary.width * screen.height;
+    });
+}
+
+// The hidden SDK window: -no-window selects the headless engine, and audio or display routes
+// that need the full engine hide its Qt window instead. QEMU arguments after -qemu stay unchanged.
 inline void android_sdk_hidden_window(std::vector<std::string> &arguments, bool full_engine) {
     const auto options_end = std::find(arguments.begin(), arguments.end(), "-qemu");
 

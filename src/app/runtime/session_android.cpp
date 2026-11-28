@@ -467,8 +467,10 @@ void Session::attach_android(const Json &input, bool explicit_cold_boot) {
     const auto audio = configure_android_audio(
             spec, audio_output, android_emulator_audio_output(diagnostic_native),
             specification.value("diagnostic_audio", Json()), directory_, generation);
-    // The window mode follows the audio route, before the engine identity reads the arguments.
-    android_sdk_hidden_window(spec.arguments, audio.full_engine);
+    // Select the engine before recording its authenticated process identity.
+    android_sdk_hidden_window(spec.arguments,
+                              audio.full_engine ||
+                                      android_sdk_display_needs_full_engine(specification));
     configure_android_native_backend(spec, specification, port, generation);
     const auto audio_delivery = android_audio_delivery(audio);
     logging::write(

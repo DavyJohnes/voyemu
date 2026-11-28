@@ -165,6 +165,29 @@ int main() try {
     gui_a["frontend"] = {{"executable", "old-window"}, {"capture", true}};
     gui_b["frontend"] = {{"executable", "new-window"}, {"capture", false}};
     assert(android_quickboot_key(gui_a) == android_quickboot_key(gui_b));
+    auto distinct_display_spec = spec;
+    distinct_display_spec["screens"] =
+            Json::array({{{"role", "primary"},
+                          {"guest", "android"},
+                          {"width", 1920},
+                          {"height", 720},
+                          {"density", 160}},
+                         {{"role", "secondary"},
+                          {"guest", "android"},
+                          {"width", 1920},
+                          {"height", 720},
+                          {"density", 160}},
+                         {{"role", "rear"},
+                          {"guest", "android"},
+                          {"width", 1902},
+                          {"height", 540},
+                          {"density", 160}},
+                         {{"role", "hud"}, {"guest", "qnx"}, {"width", 1280}, {"height", 720}}});
+    const auto distinct_display_key = android_quickboot_key(distinct_display_spec);
+    assert(distinct_display_key.value("sdk_display_backend", std::string{}) == "full");
+    distinct_display_spec["screens"].erase(2);
+    assert(!android_quickboot_key(distinct_display_spec).contains("sdk_display_backend"));
+    assert(!android_quickboot_key(spec).contains("sdk_display_backend"));
     auto network_spec = spec;
     network_spec["interguest_network"] = qnx_interguest_contract();
     const auto network_key = android_quickboot_key(network_spec);
@@ -351,6 +374,19 @@ int main() try {
     const auto fresh_sid_checkpoint =
             AndroidQuickBoot(machine, android_quickboot_key(spec)).runtime_checkpoint();
     assert(fresh_sid_checkpoint.resume && fresh_sid_checkpoint.boot_nonce == boot);
+
+    auto prior_display_key = distinct_display_key;
+    prior_display_key.erase("sdk_display_backend");
+    AndroidQuickBoot prior_display_cache(machine, prior_display_key);
+    prior_display_cache.begin();
+    prior_display_cache.commit(boot);
+    assert(prior_display_cache.runtime_checkpoint().resume);
+    const auto full_display_checkpoint =
+            AndroidQuickBoot(machine, distinct_display_key).runtime_checkpoint();
+    assert(!full_display_checkpoint.resume &&
+           full_display_checkpoint.reason == "prepared_inputs_changed");
+    cache.begin();
+    cache.commit(boot);
 
     for (const char *material :
          {"port", "sdk_control", "args", "audioOutput", "pins", "features"}) {
