@@ -11,6 +11,10 @@ bool cloning_volume(const std::filesystem::path &) {
     return false;
 }
 
+std::optional<std::uint64_t> volume_with_volatile_lookup_indices(const std::filesystem::path &) {
+    return std::nullopt;
+}
+
 bool clone_file(const std::filesystem::path &, const std::filesystem::path &) {
     return false;
 }

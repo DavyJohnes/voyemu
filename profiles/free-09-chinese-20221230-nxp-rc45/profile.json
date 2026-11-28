@@ -7,7 +7,25 @@
  "status": "ready",
  "referenceProfile": "free-09-chinese-20260106-6.0.3",
  "acquisition": {
-  "format": "nxp-update-zip"
+  "format": "nxp-update-zip",
+   "unpackedMembers": {
+     "factory_image/resource.img": {
+       "bytes": 1073741824,
+       "sha256": "b96edc131f4c81d66339e87d54023cff4a2af8d25affff5cb07f820654b2c986"
+     },
+     "factory_image/system_raw.img0": {
+       "bytes": 2147483648,
+       "sha256": "34ea988be0a7a736b0a250ffb3cc7d4a04e4d7441870e50e1b15f78a83b04cef"
+     },
+     "factory_image/system_raw.img1": {
+       "bytes": 1610612736,
+       "sha256": "5e22045a90e40bd0dc00bc6abd201adc6b91f4f43610a2fde8f6e6ae1ac5c4c3"
+     },
+     "factory_image/vendor_raw.img": {
+       "bytes": 268435456,
+       "sha256": "598b1cfcb1299b4af24e86b39d9e08d94b64eb847bd24e97e9a73462beac9975"
+     }
+   }
  },
  "device": {
   "soc": "NXP i.MX 8QuadMax (fsl,imx8qm)",

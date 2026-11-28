@@ -16,6 +16,18 @@ bool cloning_volume(const std::filesystem::path &path) {
     return !::statfs(path.c_str(), &storage) && std::string_view(storage.f_fstypename) == "apfs";
 }
 
+std::optional<std::uint64_t>
+volume_with_volatile_lookup_indices(const std::filesystem::path &path) {
+    struct statfs storage{};
+
+    if (::statfs(path.c_str(), &storage) || !(storage.f_flags & MNT_RDONLY) ||
+        (storage.f_flags & MNT_LOCAL) || std::string_view(storage.f_fstypename) != "macfuse") {
+        return std::nullopt;
+    }
+
+    return static_cast<std::uint64_t>(static_cast<dev_t>(storage.f_fsid.val[0]));
+}
+
 bool clone_file(const std::filesystem::path &from, const std::filesystem::path &to) {
     return ::clonefile(from.c_str(), to.c_str(), CLONE_NOFOLLOW_ANY) == 0;
 }

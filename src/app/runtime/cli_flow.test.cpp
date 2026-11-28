@@ -1,6 +1,7 @@
 #include "android_engine.hpp"
 #include "android_port_lease.hpp"
 #include "cli_flow_test_host.hpp"
+#include "ext4_fixture.hpp"
 #include "machine_path.hpp"
 #include "os/platform.hpp"
 #include "os/process.hpp"
@@ -575,6 +576,11 @@ int main(int argc, char **argv) try {
                         "ADB fetch accepted an invalid or offline device");
             }
 
+            const auto cache = root / ".local/profiles", machines = root / ".local/machines";
+            require((!std::filesystem::exists(cache) || std::filesystem::is_empty(cache)) &&
+                            std::filesystem::is_empty(machines),
+                    "invalid fetch arguments changed inputs or started a session");
+
             auto accepted = run({"fetch", "--offline", source});
             require(accepted.exit_code != 0 &&
                             accepted.output.find("PIN_PATH") != std::string::npos,
@@ -588,11 +594,65 @@ int main(int argc, char **argv) try {
             require(device.exit_code != 0 &&
                             device.output.find("VEHICLE_CAPTURE_PROFILE") != std::string::npos,
                     "explicit physical serial did not reach capture profile validation");
-            // fetch recreates the empty .local roots but imports nothing.
-            require(std::filesystem::is_empty(root / ".local/profiles") &&
-                            !std::filesystem::exists(root / ".local/machines" /
-                                                     qinggan09_profile() / "sessions"),
-                    "argument validation changed inputs or started a session");
+            // A parsed owner source may take the persistent import lock before recipe
+            // validation. Failed imports must leave the profile's retained inputs untouched.
+            const auto retained = cache / qinggan09_profile();
+            require(!std::filesystem::exists(retained) && std::filesystem::is_empty(machines),
+                    "rejected sources published inputs or started a session");
+
+            const std::string package = "synthetic package";
+            const auto image = ext4_fixture::build({{"/system/priv-app/One/One.apk", package}});
+            const auto image_pin = sha256_bytes(image);
+            const auto pinned_image = [&](const char *name) {
+                return Json{{"file", name}, {"bytes", image.size()}, {"sha256", image_pin}};
+            };
+            incomplete.erase("status");
+            // A target profile acquires shared originals without fetching the Android base.
+            incomplete["id"] = qinggan09_profile();
+            incomplete["targets"] = {{"arm", {{"guestAbi", "arm64-v8a"}, {"preparation", "sdk"}}}};
+            incomplete["acquisition"] = {
+                    {"format", "pinned-snapshot-raw-images"},
+                    {"diff", false},
+                    {"archive",
+                     {{"file", "snapshot.zip"}, {"bytes", 1u}, {"sha256", sha256_bytes("unused")}}},
+                    {"images",
+                     {{"system", pinned_image("system.img")},
+                      {"vendor", pinned_image("vendor.img")}}}};
+            incomplete["original"] = {
+                    {"One",
+                     {{"file", "One.apk"},
+                      {"bytes", package.size()},
+                      {"sha256", sha256_bytes(package)},
+                      {"source", {{"package", "com.example.one"}}},
+                      {"acquisition",
+                       {{"image", "system"}, {"path", "/system/priv-app/One/One.apk"}}}}}};
+            write_private_json(profile / "profile.json", incomplete);
+            const auto unpacked = root / "unpacked update";
+            ensure_private_directory(unpacked);
+            const auto write_member = [&](const char *name, const std::string &bytes) {
+                std::ofstream member(unpacked / name, std::ios::binary);
+                member.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+                require(bool(member), "write unpacked update fixture");
+            };
+            write_member("system.img", image);
+            write_member("vendor.img", std::string(image.size(), 'x'));
+            const auto directory_source = "--source=" + unpacked.string();
+            const auto corrupt = run({"fetch", "--offline", directory_source});
+            const auto original = retained / "originals/One.apk";
+            require(corrupt.exit_code != 0 &&
+                            logged_error(corrupt.output,
+                                         "FETCH_PIN: unpacked update member SHA256 differs:") &&
+                            !std::filesystem::exists(retained) &&
+                            std::filesystem::is_empty(root / ".local/build/tmp") &&
+                            std::filesystem::is_empty(machines),
+                    "late directory member failure published inputs or kept staged data: " +
+                            corrupt.output);
+
+            write_member("vendor.img", image);
+            const auto imported = run({"fetch", "--offline", directory_source});
+            require(imported.exit_code == 0 && sha256_file(original) == sha256_bytes(package) &&
+                            std::filesystem::is_empty(machines),
+                    "valid directory source did not retain the original: " + imported.output);
             std::filesystem::remove_all(root);
             std::cout
                     << "CLI fetch source argument scope passed; no guest or dependency operation\n";

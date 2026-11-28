@@ -36,7 +36,7 @@ struct Arguments {
 
 // A path the user passes in an option: a leading ~/ starts at the home directory, a relative path
 // starts at the current directory, and links resolve, so later checks see the real absolute path.
-inline std::filesystem::path user_path(const std::string &value) {
+inline std::filesystem::path user_path(const std::string &value, bool preserve_directory = false) {
     std::filesystem::path path = value;
 
     if (value.starts_with("~/")) {
@@ -49,7 +49,19 @@ inline std::filesystem::path user_path(const std::string &value) {
         path = std::filesystem::path(home) / value.substr(2);
     }
 
-    return std::filesystem::weakly_canonical(std::filesystem::absolute(path));
+    auto absolute = std::filesystem::absolute(path);
+
+    if (preserve_directory && std::filesystem::is_directory(absolute)) {
+        absolute = absolute.lexically_normal();
+
+        if (!absolute.has_filename() && absolute.has_relative_path()) {
+            absolute = absolute.parent_path();
+        }
+
+        return absolute;
+    }
+
+    return std::filesystem::weakly_canonical(absolute);
 }
 
 inline Arguments parse(int argc, char **argv, const std::filesystem::path &executable) {
@@ -166,7 +178,7 @@ inline Arguments parse(int argc, char **argv, const std::filesystem::path &execu
             } else if (source.empty()) {
                 throw LocalizedError("CLI_ARGUMENT", "error.source_value");
             } else {
-                result.update = user_path(source);
+                result.update = user_path(source, true);
             }
 
             continue;

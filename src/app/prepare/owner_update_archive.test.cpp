@@ -1,5 +1,6 @@
 #include "owner_update_archive.hpp"
 #include "archive_fixture.hpp"
+#include "pinned_update_source.hpp"
 #include "process.hpp"
 #include <fstream>
 #include <iostream>
@@ -71,6 +72,28 @@ int main() {
             }
         } cleanup{root};
         {
+            const os::EntryStamp first{{905969682u, 2u}, 314409u, 1794390021, 0, 1794390021, 0};
+            auto relookup = first;
+            relookup.object.index = 12;
+            check(relookup != first && !first.same_lookup(relookup, std::nullopt),
+                  "local lookups and open descriptors keep the full file identity");
+            check(first.same_lookup(relookup, 905969682u) &&
+                          !first.same_lookup(relookup, 16777230u),
+                  "only the selected mount may synthesize a new index on lookup");
+            auto changed = relookup;
+            ++changed.object.volume;
+            check(!first.same_lookup(changed, 905969682u), "relookup on a different volume");
+            changed = relookup;
+            ++changed.bytes;
+            check(!first.same_lookup(changed, 905969682u), "relookup with different size");
+            changed = relookup;
+            ++changed.modified_fraction;
+            check(!first.same_lookup(changed, 905969682u), "relookup with different mtime");
+            changed = relookup;
+            ++changed.changed;
+            check(!first.same_lookup(changed, 905969682u), "relookup with different ctime");
+        }
+        {
             const auto source = root / "split.zip";
             stored_zip(source, {{"parts/b", "BB"}, {"parts/a", "AAA"}, {"ignored", "unrelated"}});
             const Json pin = {{"bytes", std::filesystem::file_size(source)},
@@ -89,6 +112,45 @@ int main() {
             check(std::distance(std::filesystem::directory_iterator(output),
                                 std::filesystem::directory_iterator{}) == 2,
                   "split producer writes only image and receipt");
+            auto wrong_pin = pin;
+            wrong_pin["sha256"] = std::string(64, '0');
+            bool occupied_denied = false;
+
+            try {
+                import_pinned_zip_image(source, wrong_pin, image, output, 0);
+            } catch (const std::exception &error) {
+                occupied_denied =
+                        std::string_view(error.what()).ends_with("fresh split output required");
+            }
+
+            check(occupied_denied,
+                  "split import must reject an occupied destination before hashing");
+            const auto unpacked = root / "unpacked";
+            ensure_private_directory(unpacked / "parts");
+            std::ofstream(unpacked / "parts/a", std::ios::binary) << "AAA";
+            std::ofstream(unpacked / "parts/b", std::ios::binary) << "BB";
+            const Json member_pins = {{"parts/a", {{"bytes", 3u}, {"sha256", sha256_bytes("AAA")}}},
+                                      {"parts/b", {{"bytes", 2u}, {"sha256", sha256_bytes("BB")}}}};
+            PinnedUpdateSource directory(unpacked, pin.at("sha256"), member_pins);
+            const auto extracted = root / "unpacked-success";
+            const auto from_dir = import_pinned_zip_image(directory, image, extracted, 0);
+            check(bytes(extracted / "system.img") == "AAABB" &&
+                          from_dir.at("source_container") == "unpacked-zip" &&
+                          !from_dir.contains("archive_sha256"),
+                  "split import from unpacked members verifies the same image and provenance");
+            std::ofstream(unpacked / "parts/b", std::ios::binary | std::ios::trunc) << "XX";
+            PinnedUpdateSource corrupted(unpacked, pin.at("sha256"), member_pins);
+            const auto failed = root / "unpacked-failure";
+            bool rejected = false;
+
+            try {
+                import_pinned_zip_image(corrupted, image, failed, 0);
+            } catch (const std::exception &error) {
+                rejected = std::string_view(error.what()).starts_with("FETCH_PIN:");
+            }
+
+            check(rejected && !std::filesystem::exists(failed),
+                  "split import must roll back after a same-size unpinned directory fragment");
             std::uint64_t written = 0;
             import_pinned_zip_image(source, pin, image, root / "split-progress", 0, {},
                                     PinnedZipImageKind::SplitFragments,

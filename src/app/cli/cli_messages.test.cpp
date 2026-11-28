@@ -210,8 +210,8 @@ void help() {
         for (const auto *syntax :
              {"start MACHINE_PATH", "build PROFILE [MACHINE_PATH] [--target=TARGET]",
               "--cluster=on|off", "--multimedia=on|off", "--network=yes|no", "--lang=en|ru|zh",
-              "fetch PROFILE --source=adb --serial SERIAL", R"('{"speed":80}')",
-              "voyemu test --request request.json"}) {
+              "fetch PROFILE --source=DIR", "fetch PROFILE --source=adb --serial SERIAL",
+              R"('{"speed":80}')", "voyemu test --request request.json"}) {
             check(text.find(syntax) != std::string::npos,
                   std::string(tag(language)) + " help keeps " + syntax);
         }

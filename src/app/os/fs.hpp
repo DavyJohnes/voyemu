@@ -127,6 +127,7 @@ JunctionResult create_junction(const std::filesystem::path &target,
 // The volume and the file index that tell a file apart from every other on the host.
 struct FileObject {
     std::uint64_t volume = 0, index = 0;
+    bool operator==(const FileObject &) const = default;
 };
 // Whether path could be opened, and its FileObject when it is a directory or an ordinary file
 // with one link, not a reparse point, and on POSIX owned by the effective user (Windows callers
@@ -144,16 +145,44 @@ bool cloning_volume(const std::filesystem::path &path);
 // Clones the file at from to the fresh name to without following links; false when the host or
 // volume cannot clone.
 bool clone_file(const std::filesystem::path &from, const std::filesystem::path &to);
+// Identity and change times of a readable update input, including on nonlocal mounts.
+struct EntryStamp {
+    FileObject object;
+    std::uint64_t bytes;
+    std::int64_t modified, modified_fraction, changed, changed_fraction;
+    bool operator==(const EntryStamp &) const = default;
+
+    // Only a known mount may assign a new index to the same name on another lookup.
+    // Handle-to-handle rechecks always use the full equality above.
+    bool same_lookup(EntryStamp other, std::optional<std::uint64_t> volatile_volume) const {
+        if (object.volume == volatile_volume && other.object.volume == volatile_volume) {
+            other.object.index = object.index;
+        }
+
+        return *this == other;
+    }
+};
+// A directory or a regular, single-link file, with no ownership or volume UUID requirement.
+std::optional<EntryStamp> entry_stamp(const std::filesystem::path &path, bool directory);
+// A read-only nonlocal macFUSE volume can assign synthetic indices to pathname lookups.
+std::optional<std::uint64_t> volume_with_volatile_lookup_indices(const std::filesystem::path &path);
 // A file opened for positional reads and writes, closed with the object.
 class PositionalFile {
 public:
+    // Keep an untrusted input's ancestors ordinary while opening the leaf read-only.
+    enum class Parents {
+        NoLinks
+    };
+
     PositionalFile(const std::filesystem::path &path, bool writable);
+    PositionalFile(const std::filesystem::path &path, Parents);
     ~PositionalFile();
     PositionalFile(const PositionalFile &) = delete;
     PositionalFile &operator=(const PositionalFile &) = delete;
     bool open() const;
     // The FileObject of the opened file; none when it cannot be read.
     std::optional<FileObject> object() const;
+    std::optional<EntryStamp> stamp() const;
     // Reads or writes exactly size bytes at offset, retrying interruptions.
     bool read(std::uint64_t offset, char *data, std::size_t size) const;
     bool write(std::uint64_t offset, const char *data, std::size_t size);

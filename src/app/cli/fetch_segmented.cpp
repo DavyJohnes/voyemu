@@ -7,6 +7,7 @@
 #include "ordinary_path.hpp"
 #include "os/fs.hpp"
 #include "os/platform.hpp"
+#include "pinned_update_source.hpp"
 #include "process.hpp"
 #include "progress.hpp"
 #include "project_files.hpp"
@@ -15,7 +16,6 @@
 #include "qnx_update_import.hpp"
 #include "quickboot.hpp"
 #include "update_image.hpp"
-#include "zip_archive.hpp"
 #include <chrono>
 #include <functional>
 #include <map>
@@ -205,24 +205,40 @@ Json import_segmented_profile_inputs(const std::filesystem::path &root, std::str
         present = present && std::filesystem::exists(destination / "qnx" / it.key());
     }
 
-    verify_owner_archive(root, profile, update,
-                         definition.at("ownerUpdate").at("bytes").get<std::uint64_t>(), archive_pin,
-                         !present, "FETCH_UPDATE", "FETCH_UPDATE");
-    const auto archive_epoch = cache_file_identity(update);
-    const auto inventory = pinned_zip_inventory(update, archive_pin);
+    if (!std::filesystem::is_directory(update)) {
+        verify_owner_archive(root, profile, update,
+                             definition.at("ownerUpdate").at("bytes").get<std::uint64_t>(),
+                             archive_pin, !present, "FETCH_UPDATE", "FETCH_UPDATE");
+    }
+
+    PinnedUpdateSource owner(update, archive_pin, recipe.value("unpackedMembers", Json::object()));
+    const auto inventory = owner.inventory();
     std::set<std::string> names;
 
     for (const auto &entry : inventory) {
         need(names.insert(entry.name).second, "duplicate ZIP member");
     }
 
+    std::set<std::string> selected;
     std::vector<Input> inputs;
     Json records = Json::array();
 
     for (const auto &image : plan.at("images")) {
         for (const auto &member : image.at("update").at("entries")) {
-            need(names.contains(member.get<std::string>()), "missing image segment");
+            const auto name = member.get<std::string>();
+            need(names.contains(name), "missing image segment");
+            selected.insert(name);
         }
+    }
+
+    if (owner.unpacked()) {
+        for (const auto &image : qnx.at("originals")) {
+            for (const auto &member : image.at("update").at("entries")) {
+                selected.insert(member.get<std::string>());
+            }
+        }
+
+        need(names == selected, "directory source member pins differ from the acquisition recipe");
     }
 
     for (const auto &record : plan.at("originals")) {
@@ -280,20 +296,25 @@ Json import_segmented_profile_inputs(const std::filesystem::path &root, std::str
     }
 
     auto unchanged = [&] {
-        need(sha256_file(source) == profile_pin && sha256_file(qsource) == qnx_pin &&
-                     cache_file_identity(update) == archive_epoch,
-             "acquisition source changed");
+        need(sha256_file(source) == profile_pin && sha256_file(qsource) == qnx_pin,
+             "acquisition recipe changed");
+
+        if (owner.unpacked()) {
+            owner.verify();
+        } else {
+            owner.unchanged();
+        }
     };
     Json result = {{"schema", 1},
                    {"profile", profile},
                    {"source", "owner-update"},
-                   {"archive_sha256", archive_pin},
                    {"originals", records},
                    {"cached", cached},
                    {"native", true},
                    {"guest_started", false},
                    {"frame_verified", false},
                    {"preparation_ready", false}};
+    result.update(owner.provenance());
 
     if (cached) {
         unchanged();
@@ -355,10 +376,9 @@ Json import_segmented_profile_inputs(const std::filesystem::path &root, std::str
         progress::block();
         progress::Meter unpacking("fetch_image", {{"image", std::string(name)}});
         unpacking.length(image.at("bytes").get<std::uint64_t>());
-        import_android_update_image(update, archive_pin,
-                                    Json{{image.at("file").get<std::string>(), image}}, codec,
-                                    codec_spec.at("sha256").get<std::string>(), image_dir, reserve,
-                                    [&unpacking](std::uint64_t block) {
+        import_android_update_image(owner, Json{{image.at("file").get<std::string>(), image}},
+                                    codec, codec_spec.at("sha256").get<std::string>(), image_dir,
+                                    reserve, [&unpacking](std::uint64_t block) {
                                         unpacking.advance(block);
                                     });
         unsigned index = 0;
@@ -417,7 +437,7 @@ Json import_segmented_profile_inputs(const std::filesystem::path &root, std::str
         progress::Meter unpacking("fetch_qnx",
                                   {{"count", std::to_string(qnx.at("originals").size())}});
         unpacking.length(images);
-        import_qnx_update(update, archive_pin, qnx.at("originals"), codec,
+        import_qnx_update(owner, qnx.at("originals"), codec,
                           codec_spec.at("sha256").get<std::string>(), stage / "qnx", reserve,
                           [&unpacking](std::uint64_t block) {
                               unpacking.advance(block);

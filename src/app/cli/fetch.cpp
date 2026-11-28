@@ -10,6 +10,7 @@
 #include "fetch_snapshot.hpp"
 #include "os/fs.hpp"
 #include "owner_update_archive.hpp"
+#include "pinned_update_source.hpp"
 #include "portable_runtime.hpp"
 #include "process.hpp"
 #include "profile_catalog.hpp"
@@ -384,10 +385,57 @@ Json fetch_nxp_update(const std::filesystem::path &root, std::string_view profil
     }
 
     ordinary_ancestors(archive);
-    verify_owner_archive(root, profile, archive, source.at("bytes").get<std::uint64_t>(),
-                         source.at("sha256").get<std::string>(), true, "FETCH_FILE", "FETCH_SHA");
 
-    const auto archive_epoch = cache_file_identity(archive);
+    if (!std::filesystem::is_directory(archive)) {
+        verify_owner_archive(root, profile, archive, source.at("bytes").get<std::uint64_t>(),
+                             source.at("sha256").get<std::string>(), true, "FETCH_FILE",
+                             "FETCH_SHA");
+    }
+
+    PinnedUpdateSource owner(archive, source.at("sha256").get<std::string>(),
+                             definition.at("acquisition").value("unpackedMembers", Json::object()));
+    const Json image = {
+            {"bytes", 3758096384ULL},
+            {"sha256", "4b795f89e7c343afc32fd4e6bc06e5be8a544804f4820af8142457ea8c982c7e"},
+            {"segments", Json::array({{{"member", "factory_image/system_raw.img0"},
+                                       {"offset", 0ULL},
+                                       {"bytes", 2147483648ULL}},
+                                      {{"member", "factory_image/system_raw.img1"},
+                                       {"offset", 2147483648ULL},
+                                       {"bytes", 1610612736ULL}}})}};
+    const Json resource_image = {
+            {"bytes", 1073741824ULL},
+            {"sha256", "b96edc131f4c81d66339e87d54023cff4a2af8d25affff5cb07f820654b2c986"},
+            {"segments", Json::array({{{"member", "factory_image/resource.img"},
+                                       {"offset", 0ULL},
+                                       {"bytes", 1073741824ULL}}})}};
+    const Json vendor_image = {
+            {"bytes", 268435456ULL},
+            {"sha256", "598b1cfcb1299b4af24e86b39d9e08d94b64eb847bd24e97e9a73462beac9975"},
+            {"segments", Json::array({{{"member", "factory_image/vendor_raw.img"},
+                                       {"offset", 0ULL},
+                                       {"bytes", 268435456ULL}}})}};
+
+    if (owner.unpacked()) {
+        std::map<std::string, std::uint64_t> expected, found;
+
+        for (const auto *partition : {&image, &resource_image, &vendor_image}) {
+            for (const auto &part : partition->at("segments")) {
+                expected.emplace(part.at("member").get<std::string>(),
+                                 part.at("bytes").get<std::uint64_t>());
+            }
+        }
+
+        for (const auto &part : owner.inventory()) {
+            found.emplace(part.name, part.bytes);
+        }
+
+        if (found != expected) {
+            throw VoyemuError("FETCH_NXP",
+                              "directory source member pins differ from the image recipes");
+        }
+    }
+
     const auto acquisition_plan = nxp_acquisition_plan(definition);
     const auto inputs = original_input_plan(definition);
 
@@ -424,25 +472,31 @@ Json fetch_nxp_update(const std::filesystem::path &root, std::string_view profil
 
     const auto stable = [&] {
         if (cache_file_identity(profile_file) != profile_epoch ||
-            sha256_file(profile_file) != profile_pin ||
-            cache_file_identity(archive) != archive_epoch ||
-            pinned_file_sha256(archive) != source.at("sha256").get<std::string>()) {
-            throw VoyemuError("FETCH_NXP", "source/profile changed during acquisition");
+            sha256_file(profile_file) != profile_pin) {
+            throw VoyemuError("FETCH_NXP", "profile changed during acquisition");
+        }
+
+        if (owner.unpacked()) {
+            owner.verify();
+        } else {
+            owner.unchanged();
         }
     };
 
     if (missing.empty()) {
         stable();
 
-        return {{"schema", 1},
-                {"profile", profile},
-                {"source", "owner-update"},
-                {"archive_sha256", source.at("sha256")},
-                {"originals", verify_original_inputs(root, profile, inputs)},
-                {"native", true},
-                {"cached", true},
-                {"guest_started", false},
-                {"vehicle_modified", false}};
+        Json receipt = {{"schema", 1},
+                        {"profile", profile},
+                        {"source", "owner-update"},
+                        {"originals", verify_original_inputs(root, profile, inputs)},
+                        {"native", true},
+                        {"cached", true},
+                        {"guest_started", false},
+                        {"vehicle_modified", false}};
+        receipt.update(owner.provenance());
+
+        return receipt;
     }
 
     const auto stage = root / ".local/build/tmp" / ("nxp-owner-" + random_token());
@@ -465,21 +519,12 @@ Json fetch_nxp_update(const std::filesystem::path &root, std::string_view profil
             }
         }
     } cleanup{stage, token, stage_epoch};
-    const Json image = {
-            {"bytes", 3758096384ULL},
-            {"sha256", "4b795f89e7c343afc32fd4e6bc06e5be8a544804f4820af8142457ea8c982c7e"},
-            {"segments", Json::array({{{"member", "factory_image/system_raw.img0"},
-                                       {"offset", 0ULL},
-                                       {"bytes", 2147483648ULL}},
-                                      {{"member", "factory_image/system_raw.img1"},
-                                       {"offset", 2147483648ULL},
-                                       {"bytes", 1610612736ULL}}})}};
     auto meter = unpacking("system", image.at("bytes").get<std::uint64_t>());
     const auto advance = [&meter](std::uint64_t block) {
         meter->advance(block);
     };
-    const auto imported = import_pinned_zip_image(archive, source, image, stage / "image", reserve,
-                                                  {}, PinnedZipImageKind::SplitFragments, advance);
+    const auto imported = import_pinned_zip_image(owner, image, stage / "image", reserve, {},
+                                                  PinnedZipImageKind::SplitFragments, advance);
     const auto extracted = stage / "extracted";
     ensure_private_directory(extracted);
     Json extraction = {
@@ -511,16 +556,10 @@ Json fetch_nxp_update(const std::filesystem::path &root, std::string_view profil
     Json resource_import = Json::object(), resource_extraction = Json::object();
 
     if (!resource_paths.empty()) {
-        const Json resource_image = {
-                {"bytes", 1073741824ULL},
-                {"sha256", "b96edc131f4c81d66339e87d54023cff4a2af8d25affff5cb07f820654b2c986"},
-                {"segments", Json::array({{{"member", "factory_image/resource.img"},
-                                           {"offset", 0ULL},
-                                           {"bytes", 1073741824ULL}}})}};
         meter = unpacking("resource", resource_image.at("bytes").get<std::uint64_t>());
-        resource_import = import_pinned_zip_image(archive, source, resource_image,
-                                                  stage / "resource-image", reserve, {},
-                                                  PinnedZipImageKind::SingleImage, advance);
+        resource_import = import_pinned_zip_image(owner, resource_image, stage / "resource-image",
+                                                  reserve, {}, PinnedZipImageKind::SingleImage,
+                                                  advance);
         resource_extraction = extract_pinned_ext4_files(
                 stage / "resource-image/system.img", resource_image.at("sha256").get<std::string>(),
                 resource_paths, resource_extracted, reserve);
@@ -531,16 +570,10 @@ Json fetch_nxp_update(const std::filesystem::path &root, std::string_view profil
     Json vendor_import = Json::object(), vendor_extraction = Json::object();
 
     if (!vendor_paths.empty()) {
-        const Json vendor_image = {
-                {"bytes", 268435456ULL},
-                {"sha256", "598b1cfcb1299b4af24e86b39d9e08d94b64eb847bd24e97e9a73462beac9975"},
-                {"segments", Json::array({{{"member", "factory_image/vendor_raw.img"},
-                                           {"offset", 0ULL},
-                                           {"bytes", 268435456ULL}}})}};
         meter = unpacking("vendor", vendor_image.at("bytes").get<std::uint64_t>());
-        vendor_import = import_pinned_zip_image(archive, source, vendor_image,
-                                                stage / "vendor-image", reserve, {},
-                                                PinnedZipImageKind::SingleImage, advance);
+        vendor_import = import_pinned_zip_image(owner, vendor_image, stage / "vendor-image",
+                                                reserve, {}, PinnedZipImageKind::SingleImage,
+                                                advance);
         vendor_extraction = extract_pinned_ext4_files(
                 stage / "vendor-image/system.img", vendor_image.at("sha256").get<std::string>(),
                 vendor_paths, vendor_extracted, reserve, "vendor");
@@ -568,38 +601,58 @@ Json fetch_nxp_update(const std::filesystem::path &root, std::string_view profil
 
     stable();
     ensure_private_directory(originals);
+    std::vector<std::pair<std::filesystem::path, Json>> published;
+    published.reserve(missing.size());
+    Json receipt;
 
-    for (const auto &input : missing) {
-        const auto target = originals / input.file;
-        ensure_private_directory(target.parent_path());
+    try {
+        for (const auto &input : missing) {
+            const auto target = originals / input.file;
+            ensure_private_directory(target.parent_path());
+            ordinary_ancestors(target);
+            const auto extracted_file = extracted_input(input);
+            const auto epoch = cache_file_identity(extracted_file);
 
-        if (std::filesystem::exists(target) || std::filesystem::is_symlink(target)) {
-            throw VoyemuError("FETCH_NXP", "original appeared during acquisition");
+            published.emplace_back(target, epoch);
+
+            if (!os::rename_exclusive(extracted_file, target)) {
+                published.pop_back();
+                throw VoyemuError("FETCH_NXP", "exclusive original publication failed");
+            }
         }
 
-        const auto extracted_file = extracted_input(input);
+        receipt = {{"schema", 1},
+                   {"profile", profile},
+                   {"source", "owner-update"},
+                   {"originals", verify_original_inputs(root, profile, inputs)},
+                   {"native", true},
+                   {"cached", false},
+                   {"guest_started", false},
+                   {"vehicle_modified", false},
+                   {"image_import", imported},
+                   {"ext4", extraction},
+                   {"resource_image_import", resource_import},
+                   {"resource_ext4", resource_extraction},
+                   {"vendor_image_import", vendor_import},
+                   {"vendor_ext4", vendor_extraction}};
+        receipt.update(owner.provenance());
+        stable();
+        write_private_json(destination / "nxp-owner-inputs.json", receipt);
+    } catch (...) {
+        for (const auto &[file, identity] : published) {
+            try {
+                ordinary_ancestors(file);
 
-        if (!os::rename_exclusive(extracted_file, target)) {
-            throw VoyemuError("FETCH_NXP", "exclusive original publication failed");
+                if (same_file_object(cache_file_identity(file), identity)) {
+                    std::filesystem::remove(file);
+                }
+            } catch (...) { /* Ignored: cleanup of owned temporary state is best-effort. */
+            }
         }
+
+        throw;
     }
 
-    Json receipt = {{"schema", 1},
-                    {"profile", profile},
-                    {"source", "owner-update"},
-                    {"archive_sha256", source.at("sha256")},
-                    {"originals", verify_original_inputs(root, profile, inputs)},
-                    {"native", true},
-                    {"cached", false},
-                    {"guest_started", false},
-                    {"vehicle_modified", false},
-                    {"image_import", imported},
-                    {"ext4", extraction},
-                    {"resource_image_import", resource_import},
-                    {"resource_ext4", resource_extraction},
-                    {"vendor_image_import", vendor_import},
-                    {"vendor_ext4", vendor_extraction}};
-    write_private_json(destination / "nxp-owner-inputs.json", receipt);
     meter.reset();
     report_saved(inputs.size(), 0, started);
 
@@ -616,7 +669,8 @@ bool owner_archive_matches(const Json &receipt, const Json &owner) {
 }
 
 Json fetch_update(const std::filesystem::path &root, std::string_view profile,
-                  const std::filesystem::path &archive, std::uint64_t reserve) {
+                  const std::filesystem::path &archive, std::uint64_t reserve,
+                  const std::function<void()> &verify_directory = {}) {
     const auto started = std::chrono::steady_clock::now();
 
     if (!archive.is_absolute() || archive.lexically_normal() != archive) {
@@ -705,6 +759,10 @@ Json fetch_update(const std::filesystem::path &root, std::string_view profile,
 
     const auto destination = root / ".local/profiles" / std::string(profile);
     auto unchanged = [&] {
+        if (verify_directory) {
+            verify_directory();
+        }
+
         if (cache_file_identity(profile_file) != profile_identity ||
             cache_file_identity(qnx_file) != qnx_identity ||
             cache_file_identity(archive) != archive_identity ||
@@ -1644,10 +1702,18 @@ Json import_owner_profile_inputs(const std::filesystem::path &root, std::string_
     }
 
     // The acquisition format of the profile selects the importer of its owner update.
-    const auto format = read_private_json(root / "profiles" / std::string(profile) / "profile.json",
-                                          512 * 1024)
-                                .value("acquisition", Json::object())
-                                .value("format", std::string{});
+    const auto definition = read_private_json(
+            root / "profiles" / std::string(profile) / "profile.json", 512 * 1024);
+    const auto format =
+            definition.value("acquisition", Json::object()).value("format", std::string{});
+    const auto cache = root / ".local/profiles";
+    ordinary_ancestors(cache);
+    ensure_private_directory(cache);
+    const os::FileLock writer(cache / (std::string(profile) + ".fetch.lock"), true);
+
+    if (!writer.held()) {
+        throw VoyemuError("FETCH_BUSY", "another owner update is importing into this profile");
+    }
 
     if (format == "pinned-zip-zero-base-zstd-segments") {
         return import_segmented_profile_inputs(root, profile, update, reserve);
@@ -1661,7 +1727,57 @@ Json import_owner_profile_inputs(const std::filesystem::path &root, std::string_
         return fetch_nxp_update(root, profile, update, reserve);
     }
 
-    return fetch_update(root, profile, update, reserve);
+    if (!std::filesystem::is_directory(update)) {
+        return fetch_update(root, profile, update, reserve);
+    }
+
+    if (format != "pinned-zip-tgz-raw-scatter") {
+        throw VoyemuError("FETCH_UPDATE",
+                          "directory source unavailable for this acquisition format");
+    }
+
+    const auto &owner = definition.at("ownerUpdate");
+    const auto &inner = owner.at("inner");
+    const auto name = relative_path(inner.at("file").get<std::string>());
+
+    if (std::filesystem::path(name).filename() != name) {
+        throw VoyemuError("FETCH_PATH", "owner TGZ must be a top-level update member");
+    }
+
+    const auto bytes = inner.at("bytes").get<std::uint64_t>();
+    PinnedUpdateSource directory(update, owner.at("sha256"),
+                                 {{name, {{"bytes", bytes}, {"sha256", inner.at("sha256")}}}});
+    const auto stage = root / ".local/build/tmp" / ("owner-tgz-" + random_token());
+    ordinary_ancestors(stage);
+    ensure_private_directory(stage.parent_path());
+
+    if (!std::filesystem::create_directory(stage)) {
+        throw VoyemuError("FETCH_UPDATE", "fresh staged owner TGZ directory required");
+    }
+
+    const auto identity = owner_update_directory_identity(stage);
+    struct Cleanup {
+        const std::filesystem::path &stage;
+        const Json &identity;
+
+        ~Cleanup() {
+            try {
+                if (owner_update_directory_identity(stage) == identity) {
+                    std::filesystem::remove_all(stage);
+                }
+            } catch (...) { /* Ignored: cleanup of owned temporary state is best-effort. */
+            }
+        }
+    } cleanup{stage, identity};
+
+    ensure_private_directory(stage);
+    directory.extract_tree({{name, stage / name, bytes}}, reserve);
+    auto result = fetch_update(root, profile, stage / name, reserve, [&] {
+        directory.verify();
+    });
+    result["unpacked_update"] = directory.provenance();
+
+    return result;
 }
 
 Json nxp_acquisition_plan(const Json &definition) {

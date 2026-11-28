@@ -1476,6 +1476,20 @@ int main(int argc, char **argv) {
                       contents(destination / "qnx/role.img") == "raw" &&
                       host_inventory() == host_before_import,
               "native archive/ext4 exact inputs without Java/device");
+        const auto unpacked = root / "unpacked-passion-update";
+        ensure_private_directory(unpacked);
+        std::filesystem::copy_file(tgz, unpacked / "update.tgz");
+        const auto unpacked_recipe = root / "profiles/unpacked-passion";
+        write_private_json(unpacked_recipe / "profile.json", local);
+        write_private_json(unpacked_recipe / "profile-qnx.json", qnx);
+        const auto from_directory = import_owner_profile_inputs(root, "unpacked-passion", unpacked,
+                                                                0);
+        check(from_directory.at("source_container") == "inner-tgz" &&
+                      from_directory.at("unpacked_update").at("source_container") ==
+                              "unpacked-zip" &&
+                      from_directory.at("originals") == imported.at("originals") &&
+                      from_directory.at("qnx") == imported.at("qnx"),
+              "nested owner update import differs between ZIP and directory");
         const auto original_identity =
                            cache_file_identity(destination / "originals/framework/old.jar"),
                    source_identity = cache_file_identity(zip);

@@ -3,6 +3,7 @@
 #include <functional>
 #include <vector>
 namespace voyemu {
+class PinnedUpdateSource;
 // Fresh output only: system.img plus exact raw QNX roles in qnx/. No archive paths are extracted.
 // advance receives the progress of the whole import in bytes of system.img, for a progress meter.
 Json import_owner_update_archive(const std::filesystem::path &archive, const Json &owner_update,
@@ -25,6 +26,11 @@ Json owner_update_directory_identity(const std::filesystem::path &path);
 Json import_pinned_zip_image(const std::filesystem::path &archive, const Json &archive_pin,
                              const Json &image, const std::filesystem::path &output,
                              std::uint64_t reserve_bytes,
+                             const std::function<bool()> &cancelled = {},
+                             PinnedZipImageKind kind = PinnedZipImageKind::SplitFragments,
+                             const std::function<void(std::uint64_t)> &advance = {});
+Json import_pinned_zip_image(PinnedUpdateSource &source, const Json &image,
+                             const std::filesystem::path &output, std::uint64_t reserve_bytes,
                              const std::function<bool()> &cancelled = {},
                              PinnedZipImageKind kind = PinnedZipImageKind::SplitFragments,
                              const std::function<void(std::uint64_t)> &advance = {});

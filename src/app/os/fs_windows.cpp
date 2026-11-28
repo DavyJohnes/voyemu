@@ -27,6 +27,29 @@ namespace {
                               {{"path", path.string()},
                                {"cause", std::system_category().message(static_cast<int>(error))}});
 }
+
+std::optional<EntryStamp> entry_stamp_of(HANDLE file, bool directory) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    FILE_BASIC_INFO basic{};
+
+    if (file == INVALID_HANDLE_VALUE || GetFileType(file) != FILE_TYPE_DISK ||
+        !GetFileInformationByHandle(file, &info) ||
+        !GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof basic) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        (directory ? !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                   : (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                             info.nNumberOfLinks != 1)) {
+        return std::nullopt;
+    }
+
+    return EntryStamp{{info.dwVolumeSerialNumber,
+                       (std::uint64_t(info.nFileIndexHigh) << 32) | info.nFileIndexLow},
+                      directory ? 0 : (std::uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow,
+                      basic.LastWriteTime.QuadPart,
+                      0,
+                      basic.ChangeTime.QuadPart,
+                      0};
+}
 } // namespace
 
 std::wstring win32_file_path(const std::filesystem::path &path) {
@@ -233,15 +256,79 @@ bool cloning_volume(const std::filesystem::path &) {
     return false;
 }
 
+std::optional<std::uint64_t> volume_with_volatile_lookup_indices(const std::filesystem::path &) {
+    return std::nullopt;
+}
+
 bool clone_file(const std::filesystem::path &, const std::filesystem::path &) {
     return false;
 }
+
+std::optional<EntryStamp> entry_stamp(const std::filesystem::path &path, bool directory) {
+    const auto handle = CreateFileW(
+            win32_file_path(path).c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | (directory ? FILE_FLAG_BACKUP_SEMANTICS : 0), nullptr);
+    const auto stamp = entry_stamp_of(handle, directory);
+
+    if (handle != INVALID_HANDLE_VALUE) {
+        CloseHandle(handle);
+    }
+
+    return stamp;
+}
+
+namespace {
+HANDLE open_ordinary_input(const std::filesystem::path &path) {
+    if (!path.is_absolute() || path != path.lexically_normal() || !path.has_filename()) {
+        return INVALID_HANDLE_VALUE;
+    }
+
+    const auto parents = ancestors(path.parent_path());
+    struct OpenParents {
+        std::vector<HANDLE> handles;
+
+        ~OpenParents() {
+            for (const auto handle : handles) {
+                CloseHandle(handle);
+            }
+        }
+    } held;
+    held.handles.reserve(parents.size());
+
+    // Parent handles share reads and writes. Denying delete prevents a directory replacement
+    // between its reparse-point check and opening the leaf.
+    for (auto it = parents.rbegin(); it != parents.rend(); ++it) {
+        const auto parent = CreateFileW(win32_file_path(*it).c_str(), FILE_READ_ATTRIBUTES,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                                        nullptr);
+
+        if (parent == INVALID_HANDLE_VALUE) {
+            return INVALID_HANDLE_VALUE;
+        }
+
+        held.handles.push_back(parent);
+
+        if (!entry_stamp_of(parent, true)) {
+            return INVALID_HANDLE_VALUE;
+        }
+    }
+
+    return CreateFileW(win32_file_path(path).c_str(), GENERIC_READ,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                       FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+}
+} // namespace
 
 PositionalFile::PositionalFile(const std::filesystem::path &path, bool writable)
     : handle_(reinterpret_cast<std::intptr_t>(
               CreateFileW(path.c_str(), GENERIC_READ | (writable ? GENERIC_WRITE : 0),
                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                           FILE_FLAG_OPEN_REPARSE_POINT, nullptr))) {}
+
+PositionalFile::PositionalFile(const std::filesystem::path &path, Parents)
+    : handle_(reinterpret_cast<std::intptr_t>(open_ordinary_input(path))) {}
 
 PositionalFile::~PositionalFile() {
     if (open()) {
@@ -262,6 +349,10 @@ std::optional<FileObject> PositionalFile::object() const {
 
     return FileObject{info.dwVolumeSerialNumber,
                       (std::uint64_t(info.nFileIndexHigh) << 32) | info.nFileIndexLow};
+}
+
+std::optional<EntryStamp> PositionalFile::stamp() const {
+    return entry_stamp_of(reinterpret_cast<HANDLE>(handle_), false);
 }
 
 bool PositionalFile::read(std::uint64_t offset, char *data, std::size_t size) const {

@@ -340,6 +340,55 @@ int segmented_synthetic_import(const std::filesystem::path &project) {
               "segmented update QNX image differs");
     }
 
+    const auto unpacked = root / "unpacked update";
+    auto unpacked_definition = definition;
+    auto &pins = unpacked_definition["acquisition"]["unpackedMembers"];
+
+    for (const auto &[name, bytes] : members) {
+        const auto path = unpacked / name;
+        ensure_private_directory(path.parent_path());
+        std::ofstream stream(path, std::ios::binary);
+        stream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        check(bool(stream), "could not write fixture member");
+
+        if (name.starts_with("android/") || name.starts_with("qnx/")) {
+            pins[name] = {{"bytes", bytes.size()}, {"sha256", sha256_bytes(bytes)}};
+        }
+    }
+
+    const std::string unpacked_profile = "unpacked-qinggan09";
+    const auto unpacked_recipe = root / "profiles" / unpacked_profile;
+    const auto unpacked_cache = root / ".local/profiles" / unpacked_profile;
+    write_private_json(unpacked_recipe / "profile-qnx.json", qnx);
+    auto traversal = unpacked_definition;
+    traversal["acquisition"]["unpackedMembers"]["../outside"] = {{"bytes", 3u},
+                                                                 {"sha256", sha256_bytes("out")}};
+    write_private_json(unpacked_recipe / "profile.json", traversal);
+    bool traversal_denied = false;
+
+    try {
+        import_segmented_profile_inputs(root, unpacked_profile, unpacked, 0);
+    } catch (const std::exception &error) {
+        traversal_denied = std::string_view(error.what()).starts_with("FETCH_PATH:");
+    }
+
+    check(traversal_denied && !std::filesystem::exists(unpacked_cache),
+          "directory traversal accepted or partially imported");
+    write_private_json(unpacked_recipe / "profile.json", unpacked_definition);
+    const auto from_directory = import_segmented_profile_inputs(root, unpacked_profile, unpacked,
+                                                                0);
+    check(from_directory.at("source_container") == "unpacked-zip" &&
+                  !from_directory.contains("archive_sha256") &&
+                  content(unpacked_cache / "originals/One.apk") ==
+                          content(own / "originals/One.apk") &&
+                  from_directory.at("originals") == imported.at("originals"),
+          "segmented ZIP and directory Android results differ");
+
+    for (const auto &[name, item] : qnx_originals.items()) {
+        check(sha256_file(unpacked_cache / "qnx" / name) == sha256_file(own / "qnx" / name),
+              "segmented ZIP and directory QNX results differ");
+    }
+
     console.str({});
     prior = std::cerr.rdbuf(console.rdbuf());
     Json rerun;

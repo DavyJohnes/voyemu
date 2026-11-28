@@ -57,6 +57,7 @@ inline std::string cli_help(cli::Language language = cli::Language::english) {
              {"deps [PROFILE]", "help.deps", {}},
              {"fetch PROFILE", "help.fetch", {}},
              {"fetch PROFILE --source=FILE", "help.fetch_archive", {}},
+             {"fetch PROFILE --source=DIR", "help.fetch_directory", {}},
              {"fetch PROFILE --source=adb --serial SERIAL", "help.fetch_adb", {}},
              {"build PROFILE [MACHINE_PATH] [--target=TARGET]",
               "help.build",

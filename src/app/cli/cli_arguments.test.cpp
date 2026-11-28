@@ -165,6 +165,7 @@ int main(int argc, char **argv) try {
     ensure_private_directory(real);
     write_private_json(real / "owner.zip", Json::object());
     std::filesystem::create_directory_symlink(real, root / "linked");
+    assert(fetched((root / "linked").string()) == root / "linked");
     assert(fetched((root / "linked/owner.zip").string()) == real / "owner.zip");
     assert(fetched((root / "linked/absent.zip").string()) == real / "absent.zip");
 

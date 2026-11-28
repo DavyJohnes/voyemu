@@ -1,10 +1,12 @@
 #include "cli_messages.hpp"
 #include "fs.hpp"
+#include "os/stat_time.hpp"
 #include <cerrno>
 #include <condition_variable>
 #include <cstdlib>
 #include <deque>
 #include <fcntl.h>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -22,6 +24,46 @@ namespace {
     throw cli::LocalizedError(
             "LOCK_FILE", "error.lock_file",
             {{"path", path.string()}, {"cause", std::generic_category().message(error)}});
+}
+
+std::optional<EntryStamp> entry_stamp_of(const struct stat &info, bool directory) {
+    if (directory ? !S_ISDIR(info.st_mode)
+                  : !S_ISREG(info.st_mode) || info.st_nlink != 1 || info.st_size < 0) {
+        return std::nullopt;
+    }
+
+    const auto &modified = modified_time(info);
+    const auto &changed = changed_time(info);
+
+    return EntryStamp{{std::uint64_t(info.st_dev), std::uint64_t(info.st_ino)},
+                      directory ? 0 : std::uint64_t(info.st_size),
+                      modified.tv_sec,
+                      modified.tv_nsec,
+                      changed.tv_sec,
+                      changed.tv_nsec};
+}
+
+// Walk from a directory handle so a concurrently replaced parent cannot redirect the next read
+// through a symlink. Nonblocking read-open avoids getting stuck if a leaf becomes a FIFO.
+int open_ordinary_input(const std::filesystem::path &path) {
+    if (!path.is_absolute() || path != path.lexically_normal() || !path.has_filename()) {
+        return -1;
+    }
+
+    const auto relative = path.relative_path();
+    constexpr int directory = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    auto parent = ::open("/", directory);
+
+    for (auto it = relative.begin(); parent >= 0 && it != relative.end(); ++it) {
+        const auto flags = std::next(it) == relative.end()
+                                   ? O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
+                                   : directory;
+        const auto next = ::openat(parent, it->c_str(), flags);
+        ::close(parent);
+        parent = next;
+    }
+
+    return parent;
 }
 } // namespace
 
@@ -159,8 +201,17 @@ bool private_to_user(const std::filesystem::path &path, bool directory) {
            st.st_uid == ::geteuid() && !(st.st_mode & 0077);
 }
 
+std::optional<EntryStamp> entry_stamp(const std::filesystem::path &path, bool directory) {
+    struct stat info{};
+
+    return ::lstat(path.c_str(), &info) == 0 ? entry_stamp_of(info, directory) : std::nullopt;
+}
+
 PositionalFile::PositionalFile(const std::filesystem::path &path, bool writable)
     : handle_(::open(path.c_str(), (writable ? O_RDWR : O_RDONLY) | O_NOFOLLOW | O_CLOEXEC)) {}
+
+PositionalFile::PositionalFile(const std::filesystem::path &path, Parents)
+    : handle_(open_ordinary_input(path)) {}
 
 PositionalFile::~PositionalFile() {
     if (handle_ >= 0) {
@@ -180,6 +231,13 @@ std::optional<FileObject> PositionalFile::object() const {
     }
 
     return FileObject{std::uint64_t(st.st_dev), std::uint64_t(st.st_ino)};
+}
+
+std::optional<EntryStamp> PositionalFile::stamp() const {
+    struct stat info{};
+
+    return open() && ::fstat(static_cast<int>(handle_), &info) == 0 ? entry_stamp_of(info, false)
+                                                                    : std::nullopt;
 }
 
 bool PositionalFile::read(std::uint64_t offset, char *data, std::size_t size) const {

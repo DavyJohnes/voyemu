@@ -4,11 +4,10 @@
 #include "error.hpp"
 #include "ordinary_path.hpp"
 #include "os/fs.hpp"
+#include "pinned_update_source.hpp"
 #include "process.hpp"
 #include "qnx_update.hpp"
-#include "quickboot.hpp"
 #include "update_image_zip_recipe.hpp"
-#include "zip_archive.hpp"
 #include <array>
 namespace voyemu {
 namespace {
@@ -28,16 +27,21 @@ Json import_android_update_image(const std::filesystem::path &file, std::string_
                                  std::string_view codec_sha256, const std::filesystem::path &output,
                                  std::uint64_t reserve,
                                  const std::function<void(std::uint64_t)> &advance) {
-    ordinary(file);
+    PinnedUpdateSource source(file, std::string(archive_sha256));
+
+    return import_android_update_image(source, originals, codec, codec_sha256, output, reserve,
+                                       advance);
+}
+
+Json import_android_update_image(PinnedUpdateSource &source, const Json &originals,
+                                 const std::filesystem::path &codec, std::string_view codec_sha256,
+                                 const std::filesystem::path &output, std::uint64_t reserve,
+                                 const std::function<void(std::uint64_t)> &advance) {
     ordinary(output);
-    need(sha256_text(archive_sha256) && originals.is_object() && originals.size() == 1,
-         "UPDATE_IMAGE_PINS");
-    need(std::filesystem::is_regular_file(file) && std::filesystem::hard_link_count(file) == 1,
-         "UPDATE_IMAGE_ARCHIVE");
+    need(originals.is_object() && originals.size() == 1, "UPDATE_IMAGE_PINS");
     need(!std::filesystem::exists(output) && std::filesystem::is_directory(output.parent_path()),
          "UPDATE_IMAGE_FRESH_OUTPUT");
-    const auto epoch = cache_file_identity(file);
-    const auto inventory = pinned_zip_inventory(file, std::string(archive_sha256));
+    const auto inventory = source.inventory();
     const std::string_view role = originals.begin().key();
     need(role == "la_system.img" || role == "la_vendor.img" || role == "la_resc.img",
          "UPDATE_IMAGE_ROLE");
@@ -79,7 +83,7 @@ Json import_android_update_image(const std::filesystem::path &file, std::string_
                                  entries.at(value).bytes});
             }
 
-            extract_pinned_zip_tree(file, std::string(archive_sha256), parts, reserve);
+            source.extract_tree(parts, reserve);
             std::vector<QnxUpdateSegment> segments;
 
             for (unsigned segment = 0; segment < parts.size(); ++segment) {
@@ -116,8 +120,7 @@ Json import_android_update_image(const std::filesystem::path &file, std::string_
             stream_bytes += entries.at(value).bytes;
         }
 
-        extract_pinned_zip_members(file, std::string(archive_sha256), fragments, patch,
-                                   stream_bytes, reserve);
+        source.extract_members(fragments, patch, stream_bytes, reserve);
         const auto target = output / item.key();
         const auto bytes = definition.at("bytes").get<std::uint64_t>();
         const auto image_pin = definition.at("sha256").get<std::string>();
@@ -144,16 +147,15 @@ Json import_android_update_image(const std::filesystem::path &file, std::string_
         space(output, reserve);
     }
 
-    need(cache_file_identity(file) == epoch && pinned_file_sha256(file) == archive_sha256,
-         "UPDATE_IMAGE_ARCHIVE_CHANGED");
+    source.unchanged();
     std::filesystem::remove(stage);
-    const Json receipt = {{"schema", 1},
-                          {"kind", "native-android-update-import"},
-                          {"archive_sha256", archive_sha256},
-                          {"originals", records},
-                          {"vehicle_modified", false},
-                          {"guest_started", false},
-                          {"native", true}};
+    Json receipt = {{"schema", 1},
+                    {"kind", "native-android-update-import"},
+                    {"originals", records},
+                    {"vehicle_modified", false},
+                    {"guest_started", false},
+                    {"native", true}};
+    receipt.update(source.provenance());
     write_private_json(output / "update-import.json", receipt);
     published = true;
 

@@ -5,10 +5,10 @@
 #include "fetch.hpp"
 #include "ordinary_path.hpp"
 #include "os/fs.hpp"
+#include "pinned_update_source.hpp"
 #include "process.hpp"
 #include "project_files.hpp"
 #include "quickboot.hpp"
-#include "zip_archive.hpp"
 #include <map>
 #include <set>
 namespace voyemu {
@@ -115,15 +115,29 @@ Json import_snapshot_profile_inputs(const std::filesystem::path &root, std::stri
          "snapshot acquisition recipe required");
     snapshot_recipe(acquisition);
     const auto archive_pin = acquisition.at("archive").at("sha256").get<std::string>();
-    need(sha256_file(snapshot) == archive_pin &&
-                 std::filesystem::file_size(snapshot) ==
-                         acquisition.at("archive").at("bytes").get<std::uint64_t>(),
-         "snapshot archive pin differs");
-    const auto archive_epoch = cache_file_identity(snapshot);
+
+    if (!std::filesystem::is_directory(snapshot)) {
+        need(std::filesystem::file_size(snapshot) ==
+                     acquisition.at("archive").at("bytes").get<std::uint64_t>(),
+             "snapshot archive pin differs");
+    }
+
+    Json pins = Json::object();
+
+    for (const auto &image : acquisition.at("images")) {
+        pins[image.at("file").get<std::string>()] = {{"bytes", image.at("bytes")},
+                                                     {"sha256", image.at("sha256")}};
+    }
+
+    PinnedUpdateSource update(snapshot, archive_pin, pins);
+
+    if (!update.unpacked()) {
+        update.verify();
+    }
+
     const auto records = snapshot_original_records(definition);
     const auto destination = root / ".local/profiles" / std::string(profile);
 
-    (void)reserve;
     bool cached = true;
 
     for (const auto &input : records) {
@@ -133,18 +147,23 @@ Json import_snapshot_profile_inputs(const std::filesystem::path &root, std::stri
     }
 
     auto unchanged = [&] {
-        need(sha256_file(source) == profile_pin && cache_file_identity(snapshot) == archive_epoch,
-             "acquisition source changed");
+        need(sha256_file(source) == profile_pin, "acquisition recipe changed");
+
+        if (update.unpacked()) {
+            update.verify();
+        } else {
+            update.unchanged();
+        }
     };
     Json result = {{"schema", 1},
                    {"profile", profile},
                    {"source", "partition-snapshot"},
-                   {"archive_sha256", archive_pin},
                    {"cached", cached},
                    {"native", true},
                    {"guest_started", false},
                    {"frame_verified", false},
                    {"preparation_ready", false}};
+    result.update(update.provenance());
 
     if (cached) {
         unchanged();
@@ -182,10 +201,9 @@ Json import_snapshot_profile_inputs(const std::filesystem::path &root, std::stri
         const auto &image = acquisition.at("images").at(name);
         const auto image_dir = stage / (std::string(name) + "-image");
         ensure_private_directory(image_dir);
-        extract_pinned_zip_members(snapshot, archive_pin,
-                                   {{image.at("file"), 0, image.at("bytes").get<std::uint64_t>()}},
-                                   image_dir / image.at("file"),
-                                   image.at("bytes").get<std::uint64_t>(), reserve);
+        update.extract_members({{image.at("file"), 0, image.at("bytes").get<std::uint64_t>()}},
+                               image_dir / image.at("file"), image.at("bytes").get<std::uint64_t>(),
+                               reserve);
         need(sha256_file(image_dir / image.at("file")) ==
                      image.at("sha256").get_ref<const std::string &>(),
              "snapshot image differs");

@@ -5,12 +5,11 @@
 #include "interruption.hpp"
 #include "ordinary_path.hpp"
 #include "os/fs.hpp"
+#include "pinned_update_source.hpp"
 #include "process.hpp"
 #include "qnx_qinggan11.hpp"
 #include "qnx_update.hpp"
-#include "quickboot.hpp"
 #include "update_image_zip_recipe.hpp"
-#include "zip_archive.hpp"
 #include <algorithm>
 #include <array>
 #include <fstream>
@@ -55,17 +54,22 @@ Json import_qnx_update(const std::filesystem::path &file, std::string_view archi
                        const Json &originals, const std::filesystem::path &codec,
                        std::string_view codec_sha256, const std::filesystem::path &output,
                        std::uint64_t reserve, const std::function<void(std::uint64_t)> &advance) {
-    ordinary(file);
+    PinnedUpdateSource source(file, std::string(archive_sha256));
+
+    return import_qnx_update(source, originals, codec, codec_sha256, output, reserve, advance);
+}
+
+Json import_qnx_update(PinnedUpdateSource &source, const Json &originals,
+                       const std::filesystem::path &codec, std::string_view codec_sha256,
+                       const std::filesystem::path &output, std::uint64_t reserve,
+                       const std::function<void(std::uint64_t)> &advance) {
     ordinary(output);
-    need(sha256_text(archive_sha256) && originals.is_object() &&
+    need(originals.is_object() &&
                  (originals.size() == 4 || qnx_qinggan11_pinned_originals(originals)),
          "QNX_IMPORT_PINS");
-    need(std::filesystem::is_regular_file(file) && std::filesystem::hard_link_count(file) == 1,
-         "QNX_IMPORT_ARCHIVE");
     need(!std::filesystem::exists(output) && std::filesystem::is_directory(output.parent_path()),
          "QNX_IMPORT_FRESH_OUTPUT");
-    const auto epoch = cache_file_identity(file);
-    const auto inventory = pinned_zip_inventory(file, std::string(archive_sha256));
+    const auto inventory = source.inventory();
     constexpr std::array<std::string_view, 4> roles{"hyp_la.img", "ifs2_la.img", "system_la.img",
                                                     "ifs2_recovery_la.img"};
     const auto recipe = update_image_zip_recipe(originals, std::span{roles}.first(originals.size()),
@@ -100,7 +104,7 @@ Json import_qnx_update(const std::filesystem::path &file, std::string_view archi
         batch.push_back({name, path, entries.at(name).bytes});
     }
 
-    extract_pinned_zip_tree(file, std::string(archive_sha256), batch, reserve);
+    source.extract_tree(batch, reserve);
     const auto materialize_entry = [&](const std::string &name, const std::filesystem::path &path) {
         std::filesystem::rename(staged_entries.at(name), path);
     };
@@ -191,16 +195,15 @@ Json import_qnx_update(const std::filesystem::path &file, std::string_view archi
         space(output, reserve);
     }
 
-    need(cache_file_identity(file) == epoch && pinned_file_sha256(file) == archive_sha256,
-         "QNX_IMPORT_ARCHIVE_CHANGED");
+    source.unchanged();
     std::filesystem::remove(stage);
-    const Json receipt = {{"schema", 1},
-                          {"kind", "native-qnx-update-import"},
-                          {"archive_sha256", archive_sha256},
-                          {"originals", records},
-                          {"vehicle_modified", false},
-                          {"guest_started", false},
-                          {"native", true}};
+    Json receipt = {{"schema", 1},
+                    {"kind", "native-qnx-update-import"},
+                    {"originals", records},
+                    {"vehicle_modified", false},
+                    {"guest_started", false},
+                    {"native", true}};
+    receipt.update(source.provenance());
     write_private_json(output / "update-import.json", receipt);
     published = true;
 

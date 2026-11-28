@@ -5,6 +5,7 @@
 #include "ordinary_path.hpp"
 #include "os/fs.hpp"
 #include "os/platform.hpp"
+#include "pinned_update_source.hpp"
 #include "process.hpp"
 #include "quickboot.hpp"
 #include "zip_archive.hpp"
@@ -660,21 +661,29 @@ Json import_pinned_zip_image(const std::filesystem::path &file, const Json &sour
                              std::uint64_t reserve, const std::function<bool()> &cancelled,
                              PinnedZipImageKind kind,
                              const std::function<void(std::uint64_t)> &advance) {
-    ordinary(file);
+    const auto archive_sha = source.at("sha256").get<std::string>();
+    const auto archive_bytes = source.at("bytes").get<std::uint64_t>();
+
+    need(source.is_object() && source.size() == 2 && archive_bytes > 0 &&
+                 archive_bytes <= (8ULL << 30) && std::filesystem::file_size(file) == archive_bytes,
+         "bounded split source pin required");
+    PinnedUpdateSource owner(file, archive_sha);
+
+    return import_pinned_zip_image(owner, image, output, reserve, cancelled, kind, advance);
+}
+
+Json import_pinned_zip_image(PinnedUpdateSource &source, const Json &image,
+                             const std::filesystem::path &output, std::uint64_t reserve,
+                             const std::function<bool()> &cancelled, PinnedZipImageKind kind,
+                             const std::function<void(std::uint64_t)> &advance) {
     ordinary(output);
-    need(std::filesystem::is_regular_file(file) && std::filesystem::hard_link_count(file) == 1,
-         "ordinary split archive required");
     need(!std::filesystem::exists(output) && !std::filesystem::is_symlink(output),
          "fresh split output required");
-    need(source.is_object() && source.size() == 2 && image.is_object() && image.size() == 3,
-         "exact split source/image descriptors required");
-    const auto archive_sha = source.at("sha256").get<std::string>(),
-               image_sha = image.at("sha256").get<std::string>();
-    const auto archive_bytes = source.at("bytes").get<std::uint64_t>(),
-               image_bytes = image.at("bytes").get<std::uint64_t>();
-    need(sha256_text(archive_sha) && sha256_text(image_sha) && archive_bytes > 0 &&
-                 archive_bytes <= 8ULL << 30 && image_bytes > 0 && image_bytes <= 4ULL << 30,
-         "bounded split source/image pins required");
+    need(image.is_object() && image.size() == 3, "exact split image descriptor required");
+    const auto image_sha = image.at("sha256").get<std::string>();
+    const auto image_bytes = image.at("bytes").get<std::uint64_t>();
+    need(sha256_text(image_sha) && image_bytes > 0 && image_bytes <= (4ULL << 30),
+         "bounded split image pin required");
     const auto &segments = image.at("segments");
     need(segments.is_array() && (kind == PinnedZipImageKind::SingleImage
                                          ? segments.size() == 1
@@ -696,10 +705,11 @@ Json import_pinned_zip_image(const std::filesystem::path &file, const Json &sour
     }
 
     need(end == image_bytes, "complete split image coverage required");
-    const auto epoch = cache_file_identity(file);
-    need(std::filesystem::file_size(file) == archive_bytes &&
-                 pinned_file_sha256(file) == archive_sha && cache_file_identity(file) == epoch,
-         "split source pin differs");
+
+    if (!source.unpacked()) {
+        source.verify();
+    }
+
     need(!cancelled || !cancelled(), "split import cancelled");
     const auto available = std::filesystem::space(output.parent_path()).available;
     need(available >= reserve && available - reserve >= image_bytes,
@@ -725,20 +735,18 @@ Json import_pinned_zip_image(const std::filesystem::path &file, const Json &sour
         }
     } cleanup{output, identity, published};
     const auto target = output / "system.img";
-    extract_pinned_zip_members(file, archive_sha, fragments, target, image_bytes, reserve,
-                               cancelled, advance);
+    source.extract_members(fragments, target, image_bytes, reserve, cancelled, advance);
     exact({"system.img", image_sha, image_bytes, target});
-    need(cache_file_identity(file) == epoch && pinned_file_sha256(file) == archive_sha,
-         "split source changed");
+    source.unchanged();
     Json receipt = {
             {"schema", 1},
             {"kind", kind == PinnedZipImageKind::SingleImage ? "native-pinned-zip-single-raw"
                                                              : "native-pinned-zip-split-raw"},
-            {"archive_sha256", archive_sha},
             {"system", {{"file", "system.img"}, {"bytes", image_bytes}, {"sha256", image_sha}}},
             {"parts_materialized", false},
             {"native", true},
             {"guest_started", false}};
+    receipt.update(source.provenance());
     write_private_json(output / "receipt.json", receipt);
     published = true;
 
