@@ -1,11 +1,15 @@
+function(asset_pin_json_quoted_string output)
+    string(ASCII 1 control_first)
+    string(ASCII 31 control_last)
+    set("${output}" "\"([^\"\\\\${control_first}-${control_last}]|\\\\[^${control_first}-${control_last}])*\"" PARENT_SCOPE)
+endfunction()
+
 function(read_asset_pin_document asset_pin_document output)
     file(READ "${asset_pin_document}" pins)
 
     # The CMake JSON reader accepts comments, trailing commas and raw string controls.
     # Mask quoted strings first so their punctuation cannot trigger this check.
-    string(ASCII 1 control_first)
-    string(ASCII 31 control_last)
-    set(quoted_string "\"([^\"\\\\${control_first}-${control_last}]|\\\\[^${control_first}-${control_last}])*\"")
+    asset_pin_json_quoted_string(quoted_string)
     string(REGEX REPLACE "${quoted_string}" "x" punctuation "${pins}")
     if(punctuation MATCHES "\"|//|/\\*|,[ \t\r\n]*[]}]")
         message(FATAL_ERROR "Malformed JSON in ${asset_pin_document}")
@@ -23,6 +27,9 @@ function(read_asset_pin_document asset_pin_document output)
         message(FATAL_ERROR "Unexpected trailing input in ${asset_pin_document}")
     endif()
     set("${output}" "${framed}" PARENT_SCOPE)
+    if(ARGC GREATER 2)
+        set("${ARGV2}" "${pins}" PARENT_SCOPE)
+    endif()
 endfunction()
 
 function(read_asset_pin_string output)

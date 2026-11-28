@@ -5,10 +5,7 @@
 # repository, and a tag run must be that tag. Run from the checkout root.
 set -euo pipefail
 sums=${1:?SHA256SUMS path required}
-pins=src/app/toolchain.json
-rows=$(jq -er '.androidNativeComponents | to_entries[]
-    | [.key, ((.value.sha256 | strings) // error("missing sha256")),
-       ((.value.url | strings) // error("missing url"))] | @tsv' "$pins")
+rows=$(cmake -DASSET=androidNativeComponents -P src/dev/ci/component-asset-pins.cmake)
 lines=
 urls=
 while IFS=$'\t' read -r key sha url; do

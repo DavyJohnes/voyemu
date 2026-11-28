@@ -5,10 +5,7 @@
 # that tag. Run from the checkout root.
 set -euo pipefail
 sums=${1:?SHA256SUMS path required}
-pins=src/app/toolchain.json
-rows=$(jq -er '.qnxGuestModules | to_entries[] | .key as $adapter | .value.files | to_entries[]
-    | [$adapter, .key, ((.value.sha256 | strings) // error("missing sha256")),
-       ((.value.url | strings) // error("missing url"))] | @tsv' "$pins")
+rows=$(cmake -DASSET=qnxGuestModules -P src/dev/ci/component-asset-pins.cmake)
 lines=
 urls=
 while IFS=$'\t' read -r adapter file sha url; do

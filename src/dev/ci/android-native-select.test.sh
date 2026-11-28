@@ -7,6 +7,8 @@ mkdir -p "$project/.local/build/jobs"
 work=$(mktemp -d "$project/.local/build/jobs/android-native-select.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 cd "$work"
+mkdir -p src/dev
+ln -s "$project/src/dev/ci" src/dev/ci
 export GITHUB_REPOSITORY=voyemu/voyemu GITHUB_REF_TYPE=branch GITHUB_REF_NAME=main
 export GITHUB_OUTPUT="$work/output"
 a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -21,25 +23,28 @@ base="https://github.com/voyemu/voyemu-deps/releases/download/$tag/"
 write() {
     mkdir -p src/app
     cat > src/app/toolchain.json << EOF2
-{"androidNativeComponents":{
-"p9/qg-runtime":{$front_url"sha256":"$front_sha"},
+{"ignored":{"androidNativeComponents":{},"note":"quote: \" and text [;], //"},"$section":{
+"$front_component":{$front_url"sha256":"$front_sha"},
 "p9/early-inputs":{"url":"${base}p9-early-inputs-voyemu-early-inputs",$stub_sha},
-"p11/can-simulator":{"url":"$passion_url","sha256":"$c"}}}
+"p11/can-simulator":{"url":"$passion_url","sha256":"$c"}$front_override}}
 EOF2
 }
 reset() {
     GITHUB_REF_TYPE=branch GITHUB_REF_NAME=main GITHUB_REPOSITORY=voyemu/voyemu
+    section=androidNativeComponents
+    front_component=p9/qg-runtime
+    front_override=
     front_url="\"url\":\"${base}p9-qg-runtime-libqg_runtime.so\","
     front_sha=$a
     stub_sha="\"sha256\":\"$b\""
     passion_url="${base}p11-can-simulator-voyemu-can-model"
     rm -f sums
-    : > "$GITHUB_OUTPUT"
+    printf 'previous=kept\n' > "$GITHUB_OUTPUT"
 }
 accept() {
     write
     bash "$selector" sums
-    printf 'tag=%s\n' "$tag" > expected
+    printf 'previous=kept\ntag=%s\n' "$tag" > expected
     cmp expected "$GITHUB_OUTPUT"
     cmp expected-sums sums
     echo "PASS $1"
@@ -50,12 +55,20 @@ reject() {
         echo "FAIL accepted $1" >&2
         exit 1
     fi
-    test ! -s "$GITHUB_OUTPUT"
+    printf 'previous=kept\n' | cmp - "$GITHUB_OUTPUT"
     test ! -e sums
     echo "PASS reject $1"
 }
 reset
 accept manual
+reset
+section='androidNative\u0043omponents'
+front_component='p9\/qg-\u0072untime'
+accept escaped-component-key
+reset
+front_sha=invalid
+front_override=",\"$front_component\":{${front_url}\"sha256\":\"$a\"}"
+accept duplicate-key-keeps-first-position
 reset
 GITHUB_REF_TYPE=tag GITHUB_REF_NAME=$tag
 accept tag
@@ -69,6 +82,9 @@ reset
 passion_url=https://example.invalid/p11-can-simulator-voyemu-can-model
 reject foreign-url
 reset
+passion_url="$passion_url\n"
+reject escaped-newline-in-url
+reset
 GITHUB_REPOSITORY=fork/voyemu
 accept independent-checkout-repository
 reset
@@ -77,6 +93,12 @@ reject missing-url
 reset
 stub_sha='"size":1'
 reject missing-sha256
+reset
+stub_sha='"sha256":{"value":"'"$c"'"}'
+reject non-string-sha256
+reset
+front_url='"url":false,'
+reject non-string-url
 reset
 front_sha=aaaaaaaa
 reject malformed-sha256
