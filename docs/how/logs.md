@@ -48,4 +48,4 @@ When the cluster restarts within a session, its logs and frame files move to `cl
 
 ## Logs through the API
 
-`session.logs` reads diagnostics of a running session. The `source` field selects them: `supervisor`, the default, returns supervisor events with a cursor for incremental reads; `android` returns a snapshot of the Android logs, with `details: true` for more; `anr` and `native` return the latest Android ANR trace and native crash report.
+`session.logs` reads diagnostics of a running session. Use `source: "incidents"` with `system: "multimedia"` to read Android crashes and ANRs incrementally with a cursor. The [API reference](api.md#logs) lists every log source, the request fields and the meaning of gaps.
