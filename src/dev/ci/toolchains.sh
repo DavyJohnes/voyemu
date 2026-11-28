@@ -1,21 +1,25 @@
 #!/bin/bash
 # Installs the pinned tools and source archives of one CI toolchain set into .local/toolchains and
 # checks every SHA-256; with --env it only adds the installed tools of the set to GITHUB_PATH and
-# GITHUB_ENV. The CI workflows and the cache refresh workflow share the sets through
+# GITHUB_ENV. With --cache-key-suffix it prints the selected kernel base identity without installing.
+# The CI workflows and the cache refresh workflow share the sets through
 # .github/actions/toolchains, so each set has one cache content.
-# Usage: src/dev/ci/toolchains.sh [--env] lint|linux|tidy-windows|windows-cross|uncrustify|macos|kernel-qinggan-09|kernel-qinggan-11|kernel-passion
+# Usage: src/dev/ci/toolchains.sh [--env | --cache-key-suffix] SET
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 pins=src/app/toolchain.json
 env_only=false
+cache_key_only=false
 if [[ "${1:-}" == --env ]]; then
     env_only=true
+    shift
+elif [[ "${1:-}" == --cache-key-suffix ]]; then
+    cache_key_only=true
     shift
 fi
 set_name=${1:?toolchain set required}
 fixture_inputs=${2:-false}
 downloads=.local/toolchains/downloads
-mkdir -p "$downloads/sources"
 
 check() {
     if command -v sha256sum > /dev/null; then
@@ -128,10 +132,39 @@ lint_tools() {
     unzip -j -q "$archive" '*/android.jar' -d "$dir"
 }
 
+kernel_recipe() {
+    local recipe="profiles/common-$1/components/kernel/component.json" kind
+    kind=$(jq -r .kind "$recipe")
+    if [[ "$kind" == development-kernel-variant ]]; then
+        recipe="profiles/$(jq -er .base "$recipe")/components/kernel/component.json"
+    fi
+    printf '%s\n' "$recipe"
+}
+
+# Installation and the cache key use the stock image of the same first matching profile.
+kernel_base_pin() {
+    local LC_ALL=C platform="${1/-/}" recipe=$2 api candidate
+    api=$(jq -er .android_api "$recipe")
+    if [[ "$api" != 30 ]]; then
+        return
+    fi
+    for candidate in profiles/*/profile.json; do
+        if jq -e --arg platform "$platform" '.platform == $platform and (.android.development_kernel | type) == "object"' "$candidate" > /dev/null; then
+            jq -ec '{
+                url: (.android.url | strings | select(length > 0)),
+                sha256: (.android.sha256 | strings | select(test("^[0-9a-f]{64}$")))
+            }' "$candidate" || { echo "Invalid Android base pin in $candidate" >&2; return 1; }
+            return
+        fi
+    done
+    echo "No $platform profile pins a development kernel" >&2
+    return 1
+}
+
 # Kernel inputs: the host clang and GNU make of the NDK, the kernel source archive and, for API 30,
 # the stock kernel and ramdisk; kernel-tool.sh checks the source tree and the stock images by their pins.
 kernel_inputs() {
-    local kernel=$1 platform=$2 url archive ndk recipe definition candidate
+    local kernel=$1 url archive ndk recipe base
     url=$(jq -er .sdk.archives.linux.ndk.url "$pins")
     archive="$downloads/${url##*/}"
     fetch "$url" "$(jq -er .sdk.archives.linux.ndk.sha256 "$pins")" "$archive"
@@ -140,25 +173,13 @@ kernel_inputs() {
     unzip -q "$archive" '*/source.properties' '*/toolchains/llvm/prebuilt/linux-x86_64/*' '*/prebuilt/linux-x86_64/*' -d .local/build/tmp/ndk
     mv .local/build/tmp/ndk/* "$ndk"
     rm "$archive"
-    recipe="profiles/common-$kernel/components/kernel/component.json"
-    # A variant recipe builds the source and the stock base of its base recipe.
-    if [[ "$(jq -r .kind "$recipe")" == development-kernel-variant ]]; then
-        recipe="profiles/$(jq -er .base "$recipe")/components/kernel/component.json"
-    fi
+    recipe=$(kernel_recipe "$kernel")
     curl -fsSL --retry 3 -o "$(jq -er "(.source // .inputs).archive_file" "$recipe")" "$(jq -er "(.source // .inputs).url" "$recipe")"
-    if [[ "$(jq -r .android_api "$recipe")" == 30 ]]; then
-        # Any profile of the platform with this kernel names the API 30 image of its stock kernel and ramdisk.
-        definition=
-        for candidate in profiles/*/profile.json; do
-            if [[ "$(jq -r '.platform' "$candidate")" == "$platform" ]] && jq -e '.android.development_kernel' "$candidate" > /dev/null; then
-                definition=$candidate
-                break
-            fi
-        done
-        [[ -n "$definition" ]] || { echo "No $platform profile pins a development kernel" >&2; exit 1; }
-        url=$(jq -er .android.url "$definition")
+    base=$(kernel_base_pin "$kernel" "$recipe")
+    if [[ -n "$base" ]]; then
+        url=$(jq -er .url <<< "$base")
         archive="$downloads/${url##*/}"
-        fetch "$url" "$(jq -er .android.sha256 "$definition")" "$archive"
+        fetch "$url" "$(jq -er .sha256 <<< "$base")" "$archive"
         mkdir -p .local/build/kernel/base
         unzip -j -q "$archive" '*/kernel-ranchu' '*/ramdisk.img' -d .local/build/kernel/base
         rm "$archive"
@@ -219,6 +240,22 @@ fixture_tools() {
     unzip -o -q "$archive" -d "$dir"
 }
 
+if $cache_key_only; then
+    case "$set_name" in
+        kernel-qinggan-09 | kernel-qinggan-11 | kernel-passion)
+            kernel=${set_name#kernel-}
+            recipe=$(kernel_recipe "$kernel")
+            base=$(kernel_base_pin "$kernel" "$recipe")
+            if [[ -n "$base" ]]; then
+                digest=$(printf '%s\n' "$base" | shasum -a 256)
+                printf -- '-base-%s\n' "${digest%% *}"
+            fi
+            ;;
+    esac
+    exit 0
+fi
+
+mkdir -p "$downloads/sources"
 case "$set_name" in
     lint | linux | tidy-windows | windows-cross | uncrustify)
         if $env_only; then
@@ -281,7 +318,7 @@ case "$set_name" in
         host_tool linuxBuild jdk
         host_tool linuxBuild zig
         kernel=${set_name#kernel-}
-        kernel_inputs "$kernel" "${kernel/-/}"
+        kernel_inputs "$kernel"
         ;;
     *)
         echo "Unknown toolchain set: $set_name" >&2

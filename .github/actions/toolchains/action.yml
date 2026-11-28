@@ -1,5 +1,5 @@
 # Restores or installs one pinned toolchain set of src/dev/ci/toolchains.sh and puts its tools on PATH.
-# The key hashes every pin file and the install code, so a pin change installs and caches a new copy.
+# The key hashes the pin manifests and install code, plus the selected API 30 image pin for kernel sets.
 # Kernel sets also restore the kernel host tools and clang that kernel-tool.sh builds and saves.
 name: Pinned toolchains
 description: Restore or install one pinned CI toolchain set
@@ -13,6 +13,15 @@ inputs:
 runs:
     using: composite
     steps:
+        - name: Resolve the kernel base cache suffix
+          if: startsWith(inputs.set, 'kernel-')
+          id: kernel-base
+          shell: bash
+          env:
+              TOOLCHAIN_SET: ${{ inputs.set }}
+          run: |
+              suffix=$(bash src/dev/ci/toolchains.sh --cache-key-suffix "$TOOLCHAIN_SET")
+              printf 'suffix=%s\n' "$suffix" >> "$GITHUB_OUTPUT"
         - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
           id: toolchains
           with:
@@ -21,7 +30,7 @@ runs:
                   !.local/toolchains/kernel-host
                   !.local/toolchains/kernel-clang
                   .local/build/kernel/base
-              key: toolchains-${{ inputs.set }}-fixtures-${{ inputs.fixture-inputs }}-${{ runner.os }}-${{ hashFiles('src/app/toolchain.json', 'src/prepare/toolchain.json', 'src/prepare/libraries.json', 'src/app/dependencies.lock.json', 'src/app/platform/component.json', 'src/app/api/component.json', 'src/guest/qnx/component.json', 'profiles/common-*/components/kernel/component.json', 'src/dev/ci/toolchains.sh', '.github/actions/toolchains/action.yml') }}
+              key: toolchains-${{ inputs.set }}-fixtures-${{ inputs.fixture-inputs }}-${{ runner.os }}-${{ hashFiles('src/app/toolchain.json', 'src/prepare/toolchain.json', 'src/prepare/libraries.json', 'src/app/dependencies.lock.json', 'src/app/platform/component.json', 'src/app/api/component.json', 'src/guest/qnx/component.json', 'profiles/common-*/components/kernel/component.json', 'src/dev/ci/toolchains.sh', '.github/actions/toolchains/action.yml') }}${{ steps.kernel-base.outputs.suffix }}
         - if: startsWith(inputs.set, 'kernel-')
           uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
           with:

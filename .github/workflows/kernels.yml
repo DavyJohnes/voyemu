@@ -27,7 +27,9 @@ jobs:
               with:
                   persist-credentials: false
             - name: Check kernel selection fixtures
-              run: bash src/dev/ci/kernel-select.test.sh
+              run: |
+                  bash src/dev/ci/kernel-select.test.sh
+                  bash src/dev/ci/toolchains-cache-key.test.sh
             - name: Select recipe and expected pin
               id: select
               env:
