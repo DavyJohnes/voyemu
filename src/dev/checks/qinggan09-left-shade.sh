@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run from the project root with an independently prepared qinggan09 test machine.
+# Run from the project root with an independently prepared qinggan09 test machine
+# and the development JDK on PATH or selected through JAVA_HOME.
 set -euo pipefail
 
 if [[ $# != 2 || ( $2 != home && $2 != setting ) ]]; then
@@ -11,9 +12,24 @@ launcher=com.qinggan.app.launcher
 setting=com.qinggan.app.setting
 machine=$(cd -- "$1" && pwd -P)
 context=$2
+java_dir=
+if [[ -n ${JAVA_HOME:-} ]]; then java_dir=$JAVA_HOME/bin/; fi
+if ! command -v "${java_dir}java" >/dev/null || ! command -v "${java_dir}javac" >/dev/null; then
+    echo "Supply the development JDK through JAVA_HOME or PATH" >&2
+    exit 2
+fi
+umask 077
+mkdir -p .local/build/tmp
+json_classes=$(mktemp -d "$(pwd -P)/.local/build/tmp/qinggan09-left-shade-json.XXXXXXXX")
+trap 'rm -rf -- "$json_classes" || true' EXIT
+"${java_dir}javac" -encoding UTF-8 -d "$json_classes" \
+    src/prepare/java/com/voyemu/prepare/Json.java src/dev/checks/Qinggan09LeftShadeJson.java
+shade_json() {
+    "${java_dir}java" -cp "$json_classes" com.voyemu.prepare.Qinggan09LeftShadeJson "$@"
+}
 # The machine names its profile; the embedded profile.json declares qinggan09 on the 8155 board.
-profile=$(jq -r .profile "$machine/runtime.json")
-if ! jq -e '.platform == "qinggan09" and .board == "8155"' "$machine/profile.json" >/dev/null; then
+profile=$(shade_json profile "$machine/runtime.json")
+if ! shade_json platform "$machine/profile.json"; then
     echo "Supply a qinggan09 test machine on the 8155 board" >&2
     exit 2
 fi
@@ -22,8 +38,6 @@ case "${machine##*/}" in
 esac
 
 voyemu=${VOYEMU:-./voyemu}
-umask 077
-mkdir -p .local/build/tmp
 artifacts=$(mktemp -d "$(pwd -P)/.local/build/tmp/qinggan09-left-shade-$context.XXXXXXXX")
 echo "Evidence: $artifacts"
 session=null
@@ -31,16 +45,13 @@ request_number=0
 
 api() {
     local operation=$1
-    local fields=${2:-'{}'}
+    local fields=$2
     local response=$3
     request_number=$((request_number + 1))
-    jq -nc --arg request "${artifacts##*/}-$request_number" --arg op "$operation" \
-        --arg profile "$profile" --argjson session "$session" --argjson fields "$fields" '
-        {schema: 1, request_id: $request, op: $op, profile: $profile}
-        + (if $session == null then {} else {session: $session} end) + $fields
-    ' | "$voyemu" test --request - > "$response" 2>> "$artifacts/voyemu.log"
+    shade_json request "${artifacts##*/}-$request_number" "$operation" "$profile" "$session" "$fields" \
+        | "$voyemu" test --request - > "$response" 2>> "$artifacts/voyemu.log"
     local status=$?
-    (( status == 0 )) && jq -e '.ok == true' "$response" >/dev/null
+    (( status == 0 )) && shade_json ok "$response"
 }
 
 collect_guest_diagnostic() (
@@ -48,12 +59,8 @@ collect_guest_diagnostic() (
     local socket="localfilesystem:$artifacts/drawer-$1.sock"
     local port boot seen
     [[ -x $adb && -s $artifacts/closed.json ]] || return 1
-    port=$(jq -er --arg id "$(jq -r .id <<< "$session")" '
-        .result.last_observation.deliveries.android.owned_adb
-        | select(.owner == $id and .adbd_port == (.console_port + 1))
-        | .adbd_port | select(type == "number" and . >= 1024 and . <= 65535)
-    ' "$artifacts/ready.json") || return 1
-    boot=$(jq -er '.expected.boot_id' "$artifacts/closed.json") || return 1
+    port=$(shade_json guest-port "$artifacts/ready.json" "$session") || return 1
+    boot=$(shade_json guest-boot "$artifacts/closed.json") || return 1
     export ADB_LOCAL_TRANSPORT_MAX_PORT=1 ADB_MDNS_AUTO_CONNECT=-
     trap '"$adb" -L "$socket" kill-server; rm -f -- "${socket#localfilesystem:}"' EXIT
     "$adb" -L "$socket" start-server >&2 || return 1
@@ -76,53 +83,54 @@ collect_guest_diagnostic() (
 
 cleanup() {
     local status=$?
+    local screenshot_fields
     trap - EXIT
     if [[ -n ${routing_pid:-} ]]; then wait "$routing_pid" || true; fi
     if [[ $session != null ]]; then
         if (( status != 0 )); then
             collect_guest_diagnostic log > "$artifacts/oem-drawer.log" 2> "$artifacts/oem-drawer-adb.log" || true
-            api session.screenshot "$(jq -nc --arg path "$artifacts/failure-screen" \
-                '{screen: "primary", artifact_dir: $path, timeout_ms: 10000}')" \
-                "$artifacts/failure-screenshot.json" || true
+            if screenshot_fields=$(shade_json screenshot-fields "$artifacts/failure-screen"); then
+                api session.screenshot "$screenshot_fields" "$artifacts/failure-screenshot.json" || true
+            fi
             api session.ui '{"screen":"primary","timeout_ms":10000}' \
                 "$artifacts/failure-ui.json" || true
         fi
         if ! api session.stop '{"timeout_ms":60000}' "$artifacts/stop.json" ||
-            ! jq -e '.result.cleanup.verified == true' "$artifacts/stop.json" >/dev/null; then
+            ! shade_json clean "$artifacts/stop.json"; then
             echo "Failed to stop the owned test session. See $artifacts/stop.json" >&2
             status=1
         fi
     fi
+    rm -rf -- "$json_classes" || true
     exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-api session.start "$(jq -nc --arg path "$machine" \
-    '{machine_path: $path, scenario:"fresh", timeout_ms:120000}')" "$artifacts/start.json"
-session=$(jq -ce '.result.session | {id, ownership_id} | select(.id and .ownership_id)' "$artifacts/start.json")
+start_fields=$(shade_json start-fields "$machine")
+api session.start "$start_fields" "$artifacts/start.json"
+started_session=$(shade_json session "$artifacts/start.json")
+session=$started_session
 api session.wait '{"predicate":"android.ready","timeout_ms":60000}' "$artifacts/ready.json"
-jq -e '.result.ready == true' "$artifacts/ready.json" >/dev/null
+shade_json ready "$artifacts/ready.json"
 
 observe() {
-    # The API28 default uses Accessibility window roles; all_attached uses raw WM types.
     api session.ui '{"screen":"primary","timeout_ms":5000}' "$1"
 }
 
 if [[ $context == setting ]]; then
     observe "$artifacts/before-launch.json"
-    boot=$(jq -er '.result.multimedia[0].boot_id | strings | select(length > 0)' "$artifacts/before-launch.json")
-    api multimedia.launch "$(jq -nc --arg package "$setting" --arg boot "$boot" \
-        '{package:$package, boot_id:$boot, screen:"primary"}')" "$artifacts/launch.json"
+    boot=$(shade_json boot "$artifacts/before-launch.json")
+    launch_fields=$(shade_json launch-fields "$setting" "$boot")
+    api multimedia.launch "$launch_fields" "$artifacts/launch.json"
     foreground=$setting
 else
     foreground=$launcher
 fi
 
 select_ui() {
-    jq -ce --arg stage "$1" --arg owner "$launcher" --arg foreground "$foreground" \
-        -f src/dev/checks/qinggan09-left-shade.jq "$2"
+    shade_json select "$1" "$launcher" "$foreground" "$2"
 }
 
 wait_for_ui() {
@@ -147,23 +155,15 @@ wait_for_ui() {
 }
 
 wait_for_ui closed
-api input.gesture "$(jq -c 'del(.observed_end_ns)' "$artifacts/closed.json")" "$artifacts/gesture.json"
+gesture_fields=$(shade_json gesture-fields "$artifacts/closed.json")
+api input.gesture "$gesture_fields" "$artifacts/gesture.json"
 if [[ ${VOYEMU_SHADE_INPUT_TRACE:-0} == 1 ]]; then
     collect_guest_diagnostic routing > "$artifacts/input-routing.log" 2> "$artifacts/input-routing-adb.log" &
     routing_pid=$!
 fi
-jq -e '.result.pre_dispatch_fenced == true and .result.sdk_completed == true and
-    .result.pointer_released == true and
-    (.result.sent | length == 11)' \
-    "$artifacts/gesture.json" >/dev/null
+shade_json gesture-ok "$artifacts/gesture.json"
 wait_for_ui open
-jq -es '.[0].expected.boot_id == .[1].boot_id and
-    .[0].expected.source_instance == .[1].source_instance and
-    ([(.[0].observed_end_ns | tonumber), (.[2].result.sent[-1].completed_monotonic_us * 1000)] | max)
-        <= (.[1].observed_start_ns | tonumber)' \
-    "$artifacts/closed.json" "$artifacts/open.json" "$artifacts/gesture.json" >/dev/null
+shade_json fresh "$artifacts/closed.json" "$artifacts/open.json" "$artifacts/gesture.json"
 wait_for_ui reclosed
-jq -es '.[0].boot_id == .[1].expected.boot_id and
-    .[0].source_instance == .[1].expected.source_instance' \
-    "$artifacts/open.json" "$artifacts/reclosed.json" >/dev/null
+shade_json same-boot "$artifacts/open.json" "$artifacts/reclosed.json"
 echo "PASS: OEM Drive Mode card is visible after opening the left shade from $context"
