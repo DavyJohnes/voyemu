@@ -172,6 +172,7 @@ int main(int argc, char **argv) try {
     const bool clock_service = argc == 4 && std::string(argv[3]) == "--clock-service";
     const bool clock_observation = argc == 4 && std::string(argv[3]) == "--clock-observation";
     const bool canonical_api = argc == 4 && std::string(argv[3]) == "--canonical-api";
+    const bool warm_reboot = argc == 4 && std::string(argv[3]) == "--android-warm-reboot";
     const bool api_first_bind = argc == 4 && std::string(argv[3]) == "--api-first-bind";
     const bool check_portable = argc == 4 && std::string(argv[3]) == "--check-portable";
     const bool arguments_only = argc == 4 && std::string(argv[3]) == "--arguments-only";
@@ -1235,7 +1236,7 @@ int main(int argc, char **argv) try {
                     "fresh API fixture unexpectedly has a cached activation");
         }
 
-        if (canonical_api || api_first_bind) {
+        if (canonical_api || api_first_bind || warm_reboot) {
             try {
                 const auto named = configuration / qinggan09_profile();
 
@@ -1268,8 +1269,6 @@ int main(int argc, char **argv) try {
                 require(response.at("ok") == true, "canonical API start not accepted");
 
                 if (!api_first_bind) {
-                    // The USB drive reaches the SDK process over its QMP channel and the guest
-                    // reports the mounted volume; unplugging removes the device and the volume.
                     const auto operation = [&](const char *op,
                                                const Json &arguments = Json::object()) {
                         const auto path = root / ".local/build/canonical-api-operation.json";
@@ -1292,55 +1291,63 @@ int main(int argc, char **argv) try {
                     const auto ready = operation("session.wait", {{"predicate", "android.delivery"},
                                                                   {"revision", revision}});
                     require(ready.at("ready") == true,
-                            "Android must acknowledge the session before the volume test: " +
+                            "Android must acknowledge the session before testing guest operations: " +
                                     ready.dump());
-                    const auto plugged = operation("multimedia.usb.attach");
-                    require(plugged.at("attached") == true && plugged.at("changed") == true &&
-                                    plugged.at("volume") ==
-                                            Json{{"uuid", "2026-1122"}, {"state", "mounted"}},
-                            "USB drive attach did not mount the guest volume: " + plugged.dump());
-                    require(operation("multimedia.usb.attach").at("changed") == false,
-                            "a second attach changed the port");
-                    require(json({"status"}).at("deliveries").at("android").at("usb_drive") ==
-                                    Json{{"attached", true}},
-                            "session status lacks the plugged drive");
-                    const auto unplugged = operation("multimedia.usb.detach");
-                    require(unplugged.at("attached") == false && unplugged.at("changed") == true &&
-                                    unplugged.at("volume").is_null(),
-                            "USB drive detach left the guest volume: " + unplugged.dump());
-                    const auto commands = read_private_json(root / "qmp-commands.json");
-                    std::vector<std::string> executed;
 
-                    for (const auto &command : commands) {
-                        executed.push_back(command.at("execute").get<std::string>());
-                    }
+                    if (!warm_reboot) {
+                        // The USB drive reaches the SDK over QMP. Unplugging removes the device
+                        // and the mounted guest volume.
+                        const auto plugged = operation("multimedia.usb.attach");
+                        require(plugged.at("attached") == true && plugged.at("changed") == true &&
+                                        plugged.at("volume") ==
+                                                Json{{"uuid", "2026-1122"}, {"state", "mounted"}},
+                                "USB drive attach did not mount the guest volume: " +
+                                        plugged.dump());
+                        require(operation("multimedia.usb.attach").at("changed") == false,
+                                "a second attach changed the port");
+                        require(json({"status"}).at("deliveries").at("android").at("usb_drive") ==
+                                        Json{{"attached", true}},
+                                "session status lacks the plugged drive");
+                        const auto unplugged = operation("multimedia.usb.detach");
+                        require(unplugged.at("attached") == false &&
+                                        unplugged.at("changed") == true &&
+                                        unplugged.at("volume").is_null(),
+                                "USB drive detach left the guest volume: " + unplugged.dump());
+                        const auto commands = read_private_json(root / "qmp-commands.json");
+                        std::vector<std::string> executed;
 
-                    require(executed == std::vector<std::string>{"qmp_capabilities",
-                                                                 "human-monitor-command",
-                                                                 "device_add", "qmp_capabilities",
-                                                                 "device_del"},
-                            "unexpected QMP conversation: " + commands.dump());
-                    bool image = false;
+                        for (const auto &command : commands) {
+                            executed.push_back(command.at("execute").get<std::string>());
+                        }
 
-                    for (const auto &entry :
-                         std::filesystem::recursive_directory_iterator(root / "machines")) {
-                        image |= entry.path().filename() == "usb-drive.img" &&
-                                 entry.file_size() == 64ULL << 20;
-                    }
+                        require(executed ==
+                                        std::vector<std::string>{
+                                                "qmp_capabilities", "human-monitor-command",
+                                                "device_add", "qmp_capabilities", "device_del"},
+                                "unexpected QMP conversation: " + commands.dump());
+                        bool image = false;
 
-                    require(image, "the machine has no generated USB drive image");
+                        for (const auto &entry :
+                             std::filesystem::recursive_directory_iterator(root / "machines")) {
+                            image |= entry.path().filename() == "usb-drive.img" &&
+                                     entry.file_size() == 64ULL << 20;
+                        }
 
-                    if (!os::host_windows) {
+                        require(image, "the machine has no generated USB drive image");
+                    } else {
                         const auto initial = json({"status"});
                         const auto pid = initial.at("android_pid");
+                        require(pid.get<int>() > 0, "warm reboot requires the owned SDK process");
                         auto generation = initial.at("deliveries")
                                                   .at("android")
                                                   .at("generation")
                                                   .get<std::uint64_t>();
                         std::string external_boot;
 
-                        for (const auto *token : {"11111111111111111111111111111111",
-                                                  "22222222222222222222222222222222"}) {
+                        for (const auto *expected : {"11111111-1111-1111-1111-111111111111",
+                                                     "22222222-2222-2222-2222-222222222222"}) {
+                            auto token = std::string(expected);
+                            std::erase(token, '-');
                             auto identity = read_private_json(root / "identity.json");
                             identity["boot_token"] = token;
                             write_private_json(root / "identity.json", identity);
@@ -1359,8 +1366,9 @@ int main(int argc, char **argv) try {
                                                               .get<std::string>();
                                     require(status.at("android_pid") == pid &&
                                                     android_boot_id_valid(boot) &&
-                                                    boot != external_boot,
-                                            "external guest reboot did not preserve the SDK process");
+                                                    boot == expected && boot != external_boot,
+                                            "external guest reboot identity differs: " +
+                                                    android.dump());
                                     const auto logs = operation("session.logs",
                                                                 {{"source", "incidents"},
                                                                  {"system", "multimedia"},
@@ -1405,51 +1413,58 @@ int main(int argc, char **argv) try {
                                                        {{"target", {{"request_id", request_id}}}});
                         require(receipt.at("status") == "terminal" &&
                                         receipt.at("outcome") == "completed" &&
+                                        receipt.at("response").at("request_id") == request_id &&
                                         receipt.at("response").at("result") == reboot,
                                 "warm reboot terminal record differs: " + receipt.dump());
-                        require(json({"status"}).at("deliveries").at("android").at("generation") ==
-                                        generation + 1,
-                                "runtime generation differs from the completed warm reboot");
+                        const auto final = json({"status"});
+                        require(final.at("android_pid") == pid &&
+                                        final.at("deliveries").at("android").at("generation") ==
+                                                generation + 1,
+                                "runtime identity differs from the completed warm reboot");
                     }
                 }
 
-                const auto observed = json({"status"});
-                require(observed.at("machine") == qinggan09_profile() &&
-                                observed.at("machine_seed") == selected_machine.string() &&
-                                observed.at("android_pid").get<int>() > 0,
-                        "public path did not select the API-owned canonical machine");
-                const auto attached = run({"start", "--cluster=off"});
-                require(attached.exit_code == 0,
-                        "public canonical path could not attach the same API machine: " +
-                                attached.output);
-                const auto foreign = root / "machines/canonical-other";
-                ensure_private_directory(foreign);
-                write_private_json(foreign / "runtime.json",
-                                   read_private_json(selected_machine / "runtime.json"));
-                const auto owner_file = native_current_active_directory(
-                                                root, qinggan09_profile(),
-                                                voyemu::machine_identity(qinggan09_profile(),
-                                                                         qinggan09_profile())) /
-                                        (std::string(qinggan09_profile()) + ".json");
-                const auto owner_sha = sha256_file(owner_file);
-                const auto refused = run({"stop", foreign.string()});
-                require(refused.exit_code == 4 &&
-                                logged_error(refused.output, "STATE_EXTENT: invalid file"),
-                        "foreign scope did not reject its missing active record: exit=" +
-                                std::to_string(refused.exit_code) + " output=" + refused.output);
-                const auto survived = json({"status"});
-                require(survived.at("session_id") == observed.at("session_id") &&
-                                survived.at("android_pid") == observed.at("android_pid") &&
-                                !survived.at("stopped").get<bool>() &&
-                                sha256_file(owner_file) == owner_sha,
-                        "foreign scope changed the live canonical SID, PID or owner bytes");
-                require(!std::filesystem::exists(
-                                native_current_active_directory(
-                                        root, qinggan09_profile(),
-                                        voyemu::machine_identity(qinggan09_profile(),
-                                                                 "canonical-other")) /
-                                (std::string(qinggan09_profile()) + ".json")),
-                        "foreign scope acquired a canonical active record");
+                if (!warm_reboot) {
+                    const auto observed = json({"status"});
+                    require(observed.at("machine") == qinggan09_profile() &&
+                                    observed.at("machine_seed") == selected_machine.string() &&
+                                    observed.at("android_pid").get<int>() > 0,
+                            "public path did not select the API-owned canonical machine");
+                    const auto attached = run({"start", "--cluster=off"});
+                    require(attached.exit_code == 0,
+                            "public canonical path could not attach the same API machine: " +
+                                    attached.output);
+                    const auto foreign = root / "machines/canonical-other";
+                    ensure_private_directory(foreign);
+                    write_private_json(foreign / "runtime.json",
+                                       read_private_json(selected_machine / "runtime.json"));
+                    const auto owner_file = native_current_active_directory(
+                                                    root, qinggan09_profile(),
+                                                    voyemu::machine_identity(qinggan09_profile(),
+                                                                             qinggan09_profile())) /
+                                            (std::string(qinggan09_profile()) + ".json");
+                    const auto owner_sha = sha256_file(owner_file);
+                    const auto refused = run({"stop", foreign.string()});
+                    require(refused.exit_code == 4 &&
+                                    logged_error(refused.output, "STATE_EXTENT: invalid file"),
+                            "foreign scope did not reject its missing active record: exit=" +
+                                    std::to_string(refused.exit_code) +
+                                    " output=" + refused.output);
+                    const auto survived = json({"status"});
+                    require(survived.at("session_id") == observed.at("session_id") &&
+                                    survived.at("android_pid") == observed.at("android_pid") &&
+                                    !survived.at("stopped").get<bool>() &&
+                                    sha256_file(owner_file) == owner_sha,
+                            "foreign scope changed the live canonical SID, PID or owner bytes");
+                    require(!std::filesystem::exists(
+                                    native_current_active_directory(
+                                            root, qinggan09_profile(),
+                                            voyemu::machine_identity(qinggan09_profile(),
+                                                                     "canonical-other")) /
+                                    (std::string(qinggan09_profile()) + ".json")),
+                            "foreign scope acquired a canonical active record");
+                }
+
                 require_disks();
 
                 if (api_first_bind) {
@@ -1473,7 +1488,9 @@ int main(int argc, char **argv) try {
                 require_disks();
                 std::filesystem::remove_all(root);
                 std::cout
-                        << "Canonical API machine and public path share exact seed identity; foreign stop rejected\n";
+                        << (warm_reboot
+                                    ? "Warm reboot advanced the owned SDK generation and recorded the terminal request\n"
+                                    : "Canonical API machine and public path share exact seed identity; foreign stop rejected\n");
 
                 return 0;
             } catch (...) {
