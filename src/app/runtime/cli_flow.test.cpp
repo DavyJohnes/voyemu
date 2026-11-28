@@ -2287,9 +2287,19 @@ int main(int argc, char **argv) try {
             return files;
         };
         const auto before_resume = fixture_files();
-        auto missing_resume =
-                run(control_latency ? std::vector<std::string>{"_start", "--resume", "--cluster=on"}
-                                    : std::vector<std::string>{"_start", "--resume"});
+        auto missing_resume = [&] {
+            std::unique_ptr<AndroidPortLease> occupied;
+
+            if (unowned) {
+                // A busy tuple would make the prepared host launch stale during binding.
+                occupied = std::make_unique<AndroidPortLease>(port);
+                require(occupied->held(), "could not lease the fixture tuple for resume rejection");
+            }
+
+            return run(control_latency
+                               ? std::vector<std::string>{"_start", "--resume", "--cluster=on"}
+                               : std::vector<std::string>{"_start", "--resume"});
+        }();
         const auto resume_error = Json::parse(missing_resume.output, nullptr, false);
         require(resume_error.is_object(),
                 "explicit resume returned no JSON: " + missing_resume.output);

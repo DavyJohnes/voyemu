@@ -647,6 +647,11 @@ int start_command(Arguments &args, const Emit &emit) {
         }
     }
 
+    // Reject an invalid explicit scenario before binding can rewrite host configuration.
+    if (args.resume && (args.multimedia || args.cluster)) {
+        (void)startup_vehicle_state(args);
+    }
+
     if (!args.machine_path.empty()) {
         voyemu::bind_machine_configuration(args.root, args.profile, args.machine, args.machine_path,
                                            voyemu::os::executable_path(), args.multimedia,
@@ -688,8 +693,9 @@ int start_command(Arguments &args, const Emit &emit) {
         fence.after_activation();
     }
 
-    // Validate the selected source before spawning a supervisor or guest.
-    (void)startup_vehicle_state(args);
+    if (!args.resume) {
+        (void)startup_vehicle_state(args);
+    }
 
     record = voyemu::native_current_active_directory(args.root, args.profile, args.machine) /
              (args.profile + ".json");
