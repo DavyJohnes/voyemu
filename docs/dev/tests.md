@@ -8,6 +8,8 @@ ctest --test-dir .local/build/native --output-on-failure --parallel 1
 
 The Windows startup fence test needs KornShell on POSIX hosts. It uses `/bin/ksh` by default; set `VOYEMU_TEST_KSH` to an existing KornShell executable to use a user installation. An invalid explicit path fails the test; a missing default shell skips its fence execution. Linux CI extracts the Ubuntu KornShell package pinned under `optionalTools.linuxBuild.ksh` in `src/app/toolchain.json` into `.local/toolchains` and sets this variable for CTest.
 
+On Linux, `portable_runtime_cross_filesystem` tests initial binding of a synthetic Android machine across two filesystems and rollback after a publication conflict. Set `VOYEMU_TEST_EXTERNAL_MACHINE_VOLUME` to a writable directory on a second persistent filesystem. The test skips when the variable is unset.
+
 ## C and C++ tests
 
 A C++ test lives next to the code it tests as `<name>.test.cpp`, for example `src/app/api/api.test.cpp` beside `api.cpp`. CMake finds exactly one adjacent test source for each registered name and fails configuration otherwise. Tests of guest C code live next to it in `src/guest/qnx/` as `<name>.test.c`. Doubles of guest interfaces, such as `guest_android_fake.hpp`, stay beside the interface they replace.

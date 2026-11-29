@@ -1302,10 +1302,15 @@ std::filesystem::path bind_machine_configuration(const std::filesystem::path &ro
             const auto qemu_image = disk_sdk / "emulator" / ("qemu-img" + disk_suffix),
                        mkfs = android_sdk_ext4_program(disk_sdk, windows_disk),
                        mkfs_config = android_sdk_ext4_config(disk_sdk, windows_disk);
-            auto disk_stage = owned_directory(stage.path / (".runtime-pending-" + random_token()));
+            const auto disk_stage_for = [](const std::filesystem::path &destination) {
+                // Exclusive publication of a new disk requires staging on its own filesystem.
+                return owned_directory(destination.parent_path() /
+                                       (".runtime-pending-" + random_token()));
+            };
             const auto cache = data / "cache.img";
 
             if (!std::filesystem::exists(cache)) {
+                const auto disk_stage = disk_stage_for(cache);
                 run(qemu_image,
                     {"create", "-f", "raw", (disk_stage.path / "cache.img").string(), "69206016"},
                     disk_stage.path);
@@ -1330,6 +1335,7 @@ std::filesystem::path bind_machine_configuration(const std::filesystem::path &ro
                     continue;
                 }
 
+                const auto disk_stage = disk_stage_for(output);
                 const auto pending = disk_stage.path / output.filename();
                 run(qemu_image,
                     {"create", "-f", "qcow2", "-F", "raw", "-b", backing.string(),
@@ -1380,6 +1386,7 @@ std::filesystem::path bind_machine_configuration(const std::filesystem::path &ro
             private_text(stage.path / "config-template.ini", config);
 
             if (!std::filesystem::exists(data / "machine.json")) {
+                const auto disk_stage = disk_stage_for(data / "machine.json");
                 write_private_json(disk_stage.path / "machine.json",
                                    {{"schema", 1},
                                     {"kind", "portable-machine-runtime"},

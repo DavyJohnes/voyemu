@@ -2881,8 +2881,14 @@ int main(int argc, char **argv) {
             }
 
             if (operation == "rebase") {
-                std::ofstream output(argv[argc - 1], std::ios::binary | std::ios::app);
+                const std::filesystem::path overlay = argv[argc - 1];
+                std::ofstream output(overlay, std::ios::binary | std::ios::app);
                 output << "\nrelative-backing=" << argv[argc - 2] << '\n';
+
+                if (const auto collide = std::getenv("VOYEMU_BINDER_FIXTURE_COLLIDE");
+                    collide && overlay.filename() == "userdata-qemu.img.qcow2") {
+                    put(collide, "unrelated overlay");
+                }
 
                 return output ? 0 : 10;
             }
@@ -3137,9 +3143,23 @@ int main(int argc, char **argv) {
         }
 
         const bool cache_policy = argc == 3 && std::string_view(argv[1]) == "--cache-policy";
-        check(argc == 1 ||
+        const bool cross_filesystem = (argc == 2 || argc == 3) &&
+                                      std::string_view(argv[1]) == "--external-filesystem";
+        check(argc == 1 || cross_filesystem ||
                       (argc == 3 && (std::string_view(argv[1]) == "--scratch" || cache_policy)),
-              "usage: --scratch OWNED_DIRECTORY, --cache-policy OWNED_DIRECTORY or --activate ROOT PROFILE SDK CLEAN_BASE ABSOLUTE_HOST_PINS.json");
+              "expected --scratch, --cache-policy or --external-filesystem with a directory");
+        const char *alternate_filesystem =
+                !cross_filesystem ? nullptr
+                : argc == 3       ? argv[2]
+                                  : std::getenv("VOYEMU_TEST_EXTERNAL_MACHINE_VOLUME");
+
+        if (cross_filesystem && (!alternate_filesystem || !*alternate_filesystem)) {
+            std::cout
+                    << "A second writable filesystem is required for the external machine fixture\n";
+
+            return 77;
+        }
+
         {
             const auto sha = std::string(64, 'a');
             Json definition = {
@@ -3247,8 +3267,8 @@ int main(int argc, char **argv) {
                                      .parent_path()
                                      .parent_path()
                                      .parent_path();
-        const auto scratch = argc == 3 ? std::filesystem::canonical(argv[2])
-                                       : project / ".local/build/tmp";
+        const auto scratch = argc == 3 && !cross_filesystem ? std::filesystem::canonical(argv[2])
+                                                            : project / ".local/build/tmp";
         const auto fixture = scratch / ("pr-" + random_token().substr(0, 16));
         const auto root = fixture / "project";
         ensure_private_directory(root);
@@ -3257,11 +3277,28 @@ int main(int argc, char **argv) {
 
             ~Cleanup() {
                 std::error_code error;
-                std::filesystem::remove_all(root, error);
-            }
-        } cleanup{fixture};
 
-        if (!cache_policy) {
+                if (!root.empty()) {
+                    std::filesystem::remove_all(root, error);
+                }
+            }
+        } cleanup{fixture}, external_cleanup;
+
+        if (cross_filesystem) {
+#ifndef _WIN32
+            const auto alternate = std::filesystem::canonical(alternate_filesystem);
+            struct stat first{}, second{};
+            check(::stat(fixture.c_str(), &first) == 0 && ::stat(alternate.c_str(), &second) == 0 &&
+                          first.st_dev != second.st_dev,
+                  "external filesystem test needs distinct filesystem devices");
+            external_cleanup.root = alternate / fixture.filename();
+            ensure_private_directory(external_cleanup.root);
+#else
+            check(false, "external filesystem fixture is configured only on Linux");
+#endif
+        }
+
+        if (!cache_policy && !cross_filesystem) {
             qnx_upgrade_checks(root);
             qnx_upgrade_checks(root, true);
             qnx_persistent_upgrade_checks(root);
@@ -3334,7 +3371,8 @@ int main(int argc, char **argv) {
         const auto copied_machine = machine_identity(profile, "persistent-copy");
         {
             const auto app = fixture / "runtime-consumer-host",
-                       external = fixture / "outside-host/original-machine";
+                       external = (cross_filesystem ? external_cleanup.root : fixture) /
+                                  "outside-host/original-machine";
             ensure_private_directory(app);
             ensure_private_directory(external / "android");
 #ifdef _WIN32
@@ -3420,6 +3458,71 @@ int main(int argc, char **argv) {
             std::filesystem::copy_file(app / "profiles" / profile / "profile.json",
                                        external / "profile.json");
             write_private_json(external / "runtime.json", portable);
+
+#ifndef _WIN32
+            if (cross_filesystem) {
+                const auto data = external / "android";
+                check(::setenv("VOYEMU_BINDER_FIXTURE_FAIL", "1", 1) == 0,
+                      "failed to set disk tool fixture");
+                std::string failure;
+                try {
+                    (void)bind_machine_configuration(app, profile, external_machine, external,
+                                                     program, true, false);
+                } catch (const std::exception &error) {
+                    failure = error.what();
+                }
+
+                check(::unsetenv("VOYEMU_BINDER_FIXTURE_FAIL") == 0,
+                      "failed to clear disk tool fixture");
+
+                if (failure.find("installed disk tool could not prepare writable overlay") ==
+                    std::string::npos) {
+                    throw std::runtime_error("expected the second disk step failure, got " +
+                                             failure);
+                }
+
+                check(!std::filesystem::exists(data / "cache.img") &&
+                              !std::filesystem::exists(data / "userdata-qemu.img.qcow2"),
+                      "failed second step retained earlier owned publications");
+                const auto collision = data / "userdata-qemu.img.qcow2";
+                check(::setenv("VOYEMU_BINDER_FIXTURE_COLLIDE", collision.c_str(), 1) == 0,
+                      "failed to set publication conflict fixture");
+                bool rejected = false;
+                try {
+                    (void)bind_machine_configuration(app, profile, external_machine, external,
+                                                     program, true, false);
+                } catch (const std::exception &error) {
+                    rejected = std::string_view(error.what()) ==
+                               "PORTABLE_RUNTIME: exclusive directory publication failed";
+                }
+
+                check(::unsetenv("VOYEMU_BINDER_FIXTURE_COLLIDE") == 0,
+                      "failed to clear publication conflict fixture");
+                check(rejected && !std::filesystem::exists(data / "cache.img") &&
+                              sha256_file(collision) == sha256_bytes("unrelated overlay"),
+                      "failed publication kept the earlier cache or changed the foreign overlay");
+                std::filesystem::remove(collision);
+                const auto bound = bind_machine_configuration(app, profile, external_machine,
+                                                              external, program, true, false);
+                check(read_private_json(bound / "android-launch.json").at("machine") ==
+                                      data.string() &&
+                              std::filesystem::is_regular_file(data / "cache.img") &&
+                              std::filesystem::is_regular_file(data / "userdata-qemu.img.qcow2"),
+                      "external disk staging did not publish the runtime to the seed device");
+
+                for (const auto &[name, identity] : original_ids) {
+                    check(cache_file_identity(data / name) == identity,
+                          "external binding changed an immutable input");
+                }
+
+                for (const auto &entry : std::filesystem::directory_iterator(data)) {
+                    check(!entry.path().filename().string().starts_with(".runtime-pending-"),
+                          "external binding retained owned disk staging");
+                }
+
+                return 0;
+            }
+#endif
             // Development kernels are bound from the embedded machine and fenced in cached
             // launches.
             {
