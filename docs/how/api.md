@@ -142,6 +142,8 @@ The original owner can read a restart receipt after a later session starts, whil
 
 `session.stop` checks that its session has stopped and released its resources.
 
+If the Android port release wait expires, `deliveries.android.shutdown.release_probe` in `session.status` records the failed probe from the last check. Its fields are `port`, the numeric socket `family`, `stage` and `platform_error` (`errno` on POSIX). A successful POSIX connection to a port still accepting connections reports stage `connect` with error `0`. A later observation of Android's exit leaves the original stop receipt unchanged.
+
 On Linux and macOS, for a Free machine with two displays, the supervisor checks the SDK receiver's completion acknowledgement before it requests the secondary launcher service. Readiness requires a fresh observation of the display and its visible launcher. `session.status` reports a timeout, a nonzero exit code or a missing acknowledgement under `deliveries.android.stage_errors.display`.
 
 ## Power and reboot

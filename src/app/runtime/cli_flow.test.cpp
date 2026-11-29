@@ -5,6 +5,7 @@
 #include "machine_path.hpp"
 #include "os/platform.hpp"
 #include "os/process.hpp"
+#include "os/socket.hpp"
 #include "passion_presentation.hpp"
 #include "profile_catalog.hpp"
 #include "profile_runtime.hpp"
@@ -14,6 +15,7 @@
 #include "session.hpp"
 #include "start_host_pins.hpp"
 #include "supervisor_failure.hpp"
+#include <cerrno>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -229,6 +231,11 @@ int main(int argc, char **argv) try {
     const bool clock_observation = argc == 4 && std::string(argv[3]) == "--clock-observation";
     const bool canonical_api = argc == 4 && std::string(argv[3]) == "--canonical-api";
     const bool secondary_wake = argc == 4 && std::string(argv[3]) == "--secondary-display-wake";
+    const bool stop_port_listening = argc == 4 &&
+                                     std::string_view(argv[3]) == "--stop-port-listener";
+    const bool stop_port_probe = !os::host_windows && argc == 4 &&
+                                 (stop_port_listening ||
+                                  std::string_view(argv[3]) == "--stop-port-bind-only");
     const bool warm_reboot = argc == 4 && std::string(argv[3]) == "--android-warm-reboot";
     const bool api_first_bind = argc == 4 && std::string(argv[3]) == "--api-first-bind";
     const bool check_portable = argc == 4 && std::string(argv[3]) == "--check-portable";
@@ -389,7 +396,7 @@ int main(int argc, char **argv) try {
 
         spec.environment["VOYEMU_NATIVE_FIXTURE_ROOT"] = root.string();
 
-        if (warm_reboot) {
+        if (warm_reboot || stop_port_probe) {
             // Keep the canonical frontend binding without requiring a display server.
             spec.environment["SDL_VIDEO_DRIVER"] = "offscreen";
             spec.environment["SDL_RENDER_DRIVER"] = "software";
@@ -781,10 +788,43 @@ int main(int argc, char **argv) try {
         write_private_json(qnx_host_bindings_path(root),
                            {{"runtime_sdk", {{"sdk_root", root.string()}}}});
         std::filesystem::permissions(emulator, std::filesystem::perms::owner_all);
+        const auto bind_stop_probe = [stop_port_listening](unsigned adb_port) {
+            const auto socket = os::open_stream_socket(AF_INET6);
+
+            if (socket == os::no_socket) {
+                return socket;
+            }
+
+            sockaddr_in6 address{};
+            address.sin6_family = AF_INET6;
+            address.sin6_addr = in6addr_loopback;
+            address.sin6_port = htons(static_cast<std::uint16_t>(adb_port));
+
+            if (!os::make_private_socket(socket) ||
+                (stop_port_listening && !os::reuse_address(socket)) ||
+                !os::bind_socket(socket, reinterpret_cast<sockaddr *>(&address), sizeof address)) {
+                os::close_socket(socket);
+
+                return os::no_socket;
+            }
+
+            return socket;
+        };
+        const auto stop_probe_port_available = [&](unsigned adb_port) {
+            if (!stop_port_probe) {
+                return true;
+            }
+
+            // A TIME_WAIT accepted by the SDK's reusable probe can prevent the bind-only holder.
+            const os::SocketCloser holder{bind_stop_probe(adb_port)};
+
+            return holder.socket != os::no_socket;
+        };
         unsigned port = 5660;
 
-        while (port <= 5682 && (!android_port_leasable(port) || !tcp_port_free(port) ||
-                                !tcp_port_free(port + 1) || !tcp_port_free(port + 30000))) {
+        while (port <= 5682 &&
+               (!android_port_leasable(port) || !tcp_port_free(port) || !tcp_port_free(port + 1) ||
+                !tcp_port_free(port + 30000) || !stop_probe_port_available(port + 1))) {
             port += 2;
         }
 
@@ -1437,7 +1477,7 @@ int main(int argc, char **argv) try {
                     "fresh API fixture unexpectedly has a cached activation");
         }
 
-        if (canonical_api || api_first_bind || warm_reboot || secondary_wake) {
+        if (canonical_api || api_first_bind || warm_reboot || secondary_wake || stop_port_probe) {
             try {
                 const auto named = configuration / qinggan09_profile();
 
@@ -1515,6 +1555,124 @@ int main(int argc, char **argv) try {
                     require(ready.at("ready") == true,
                             "Android must acknowledge the session before testing guest operations: " +
                                     ready.dump());
+
+                    if (stop_port_probe) {
+                        const auto &owned = response.at("result").at("session");
+                        const auto sid = owned.at("id").get<std::string>();
+                        const auto directory = named / "sessions" / sid;
+                        const auto owner = read_private_json(directory / "session-owner.json");
+                        const auto adb_port =
+                                owner.at("android_processes").at("adbd_port").get<unsigned>();
+                        require(owner.at("session_id") == sid && adb_port == port + 1,
+                                "stop fixture did not own the selected SDK ports");
+                        const auto request_id = random_token();
+                        const auto input = root / ".local/build/stop-port-probe.json";
+                        write_private_json(input, {{"schema", 1},
+                                                   {"request_id", request_id},
+                                                   {"op", "session.stop"},
+                                                   {"profile", qinggan09_profile()},
+                                                   {"machine", qinggan09_profile()},
+                                                   {"session", owned}});
+                        Json failed;
+                        {
+                            // The synthetic SDK owns IPv4. Keep only the IPv6 side
+                            // of its second port unavailable after the real stop
+                            // request closes its listeners.
+                            const os::SocketCloser holder{bind_stop_probe(adb_port)};
+                            require(holder.socket != os::no_socket,
+                                    "stop probe fixture could not hold the IPv6 ADB port");
+                            std::jthread drain;
+
+                            if (stop_port_listening) {
+                                require(os::listen_socket(holder.socket, 8),
+                                        "stop probe fixture could not listen");
+                                drain = std::jthread([&](std::stop_token stop) {
+                                    while (!stop.stop_requested()) {
+                                        if (os::poll_socket(holder.socket, false, 25) > 0) {
+                                            const os::SocketCloser client{
+                                                    os::accept_socket(holder.socket)};
+                                        }
+                                    }
+                                });
+                            }
+
+                            const auto reply = root / ".local/build/stop-port-probe-response.json";
+                            ProcessSpec command;
+                            command.executable = "/bin/sh";
+                            command.arguments = {
+                                    "-c",
+                                    R"(umask 077; exec "$1" test --root "$2" --request "$3" > "$4")",
+                                    "stop-fixture",
+                                    cli.string(),
+                                    root.string(),
+                                    input.string(),
+                                    reply.string()};
+                            command.environment["VOYEMU_NATIVE_FIXTURE_ROOT"] = root.string();
+                            const auto stopped = execute(command, 60000);
+                            failed = read_private_json(reply);
+                            require(stopped.exit_code == 4 && !failed.at("ok").get<bool>() &&
+                                            failed.at("error").at("code") ==
+                                                    "SESSION_STOP_UNKNOWN" &&
+                                            failed.at("error").at("outcome") == "unknown" &&
+                                            failed.at("error")
+                                                            .at("message")
+                                                            .get<std::string>()
+                                                            .find("ANDROID_STOP_TIMEOUT_UNKNOWN") !=
+                                                    std::string::npos,
+                                    "stop did not fail at the owned SDK release "
+                                    "deadline");
+                        }
+
+                        const auto deadline = std::chrono::steady_clock::now() +
+                                              std::chrono::seconds(10);
+                        Json terminal;
+
+                        do {
+                            terminal = read_private_json(directory / "runtime.json");
+
+                            if (terminal.value("stopped", false)) {
+                                break;
+                            }
+
+                            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                        } while (std::chrono::steady_clock::now() < deadline);
+
+                        require(terminal.at("session_id") == sid && terminal.at("stopped") == true,
+                                "owned SDK did not exit after the held port was "
+                                "released");
+                        const auto &android = terminal.at("deliveries").at("android");
+                        const auto &shutdown = android.at("shutdown");
+                        require(android.at("status") == "exited" &&
+                                        android.at("guest_listeners_closed") == true &&
+                                        shutdown.at("ports_released") == false,
+                                "late resource release rewrote the failed "
+                                "shutdown observation");
+                        const auto receipt = operation("operation.get",
+                                                       {{"target", {{"request_id", request_id}}}});
+                        require(receipt.at("status") == "terminal" &&
+                                        receipt.at("outcome") == "unknown" &&
+                                        receipt.at("operation_id") == failed.at("operation_id") &&
+                                        receipt.at("response") == failed,
+                                "late resource release rewrote the original API "
+                                "receipt");
+                        const auto probe = shutdown.value("release_probe", Json::object());
+                        const auto stage = probe.value("stage", std::string{});
+                        const auto error = probe.value("platform_error", -1);
+                        const bool connected = stage == "connect" && error == 0;
+                        const bool bound = stage == "bind" && error == EADDRINUSE;
+                        // Darwin can time out a connection to a bound but non-listening port.
+                        const bool darwin_bound = os::platform_name == "macOS" &&
+                                                  stage == "connect" && error == ETIMEDOUT;
+                        require(probe.value("port", 0u) == adb_port &&
+                                        probe.value("family", 0) == AF_INET6 &&
+                                        (stop_port_listening ? connected : bound || darwin_bound),
+                                "missing or wrong IPv6 ADB stop release probe");
+                        std::filesystem::remove_all(root);
+                        std::cout << "Stopped SDK report preserves the failed "
+                                     "probe and API receipt\n";
+
+                        return 0;
+                    }
 
                     if (!warm_reboot) {
                         // The USB drive reaches the SDK over QMP. Unplugging removes the device

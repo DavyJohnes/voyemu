@@ -964,8 +964,8 @@ void Session::stop_android(std::unique_lock<std::recursive_mutex> &state, bool s
     }
 
     auto port = android_spec_.at("port").get<unsigned>();
-    auto released = [&] {
-        return tcp_port_free(port) && tcp_port_free(port + 1);
+    auto released = [&](TcpPortProbe *probe = nullptr) {
+        return tcp_port_free(port, probe) && tcp_port_free(port + 1, probe);
     };
     bool identity_verified = false, kill_submitted = false, guest_synced = false,
          snapshot_saved = false, owned_shutdown = false;
@@ -1188,11 +1188,18 @@ void Session::stop_android(std::unique_lock<std::recursive_mutex> &state, bool s
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
 
-    if (!released()) {
+    TcpPortProbe release_probe;
+
+    if (!released(&release_probe)) {
         deliveries_["android"]["shutdown"] = {{"identity_verified", identity_verified},
                                               {"emu_kill_submitted", kill_submitted},
                                               {"guest_sync_completed", guest_synced},
-                                              {"ports_released", false}};
+                                              {"ports_released", false},
+                                              {"release_probe",
+                                               {{"port", release_probe.port},
+                                                {"family", release_probe.family},
+                                                {"stage", release_probe.stage},
+                                                {"platform_error", release_probe.error}}}};
         throw VoyemuError("ANDROID_STOP_TIMEOUT_UNKNOWN",
                           "owned SDK listeners remain; session not marked stopped");
     }
