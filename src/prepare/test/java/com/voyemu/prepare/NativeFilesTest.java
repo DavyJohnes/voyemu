@@ -168,7 +168,43 @@ public final class NativeFilesTest {
                         .equals(List.of("can-early-policy-api30", "selinux-hash-api30")),
                 "Observer graph changes only policy and derived digest");
 
-        for (int mutation = 0; mutation < 5; mutation++) {
+        var sharedData = new LinkedHashMap<>(observerData);
+        sharedData.put(
+                "features",
+                Map.of("ui_observer_required", true, "ui_observer_root_accessibility", true));
+        var sharedGraph =
+                Api30NativeFiles.forProfile(
+                        new ProfileRegistry.Profile(
+                                TestProfiles.SYNTHETIC, "test", sharedData, ""));
+        var sharedBase = Api30NativeFiles.forPlatform("qinggan11", false);
+        require(
+                sharedGraph.size() == sharedBase.size()
+                        && sharedGraph.stream()
+                                .filter(spec -> !sharedBase.contains(spec))
+                                .map(spec -> spec.id() + "=" + spec.outputPin())
+                                .toList()
+                                .equals(
+                                        List.of(
+                                                "can-early-policy-api30=c09fa9c2a848de40939c87fbeed8391d6fd9c423f7949fdf8909714cbb2c9df4",
+                                                "selinux-hash-api30=9dab355e3fb59473af8c70e6a26541b7e8f646a77d5e35bc375daacdc4d391ad")),
+                "Observer graph without Navi changes only its policy and derived digest");
+
+        var x86Data = new LinkedHashMap<>(sharedData);
+        x86Data.put(
+                "android",
+                Map.of(
+                        "package",
+                        "system-images;android-30;default;x86_64",
+                        "development_kernel",
+                        Map.of("abi", "x86_64")));
+        require(
+                Api30NativeFiles.forProfile(
+                                new ProfileRegistry.Profile(
+                                        TestProfiles.SYNTHETIC, "test", x86Data, ""))
+                        .equals(sharedGraph),
+                "Observer graph of the x86_64 API30 base differs");
+
+        for (int mutation = 0; mutation < 6; mutation++) {
             var changed = new LinkedHashMap<>(observerData);
 
             switch (mutation) {
@@ -180,9 +216,17 @@ public final class NativeFilesTest {
                                 Map.of(
                                         "ui_observer_root_accessibility",
                                         true,
-                                        "ui_observer_required",
+                                        "original_navi",
                                         true));
                 case 3 -> changed.put("android", Map.of("package", "other"));
+                case 4 ->
+                        changed.put(
+                                "android",
+                                Map.of(
+                                        "package",
+                                        "system-images;android-28;default;x86_64",
+                                        "development_kernel",
+                                        Map.of("abi", "x86_64")));
                 default ->
                         changed.put("features", Map.of("ui_observer_root_accessibility", "true"));
             }

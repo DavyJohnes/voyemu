@@ -5,7 +5,9 @@
   "platform": "qinggan11",
   "board": "8155",
   "features": {
-    "measured_disk_reserve": true
+    "measured_disk_reserve": true,
+    "ui_observer_required": true,
+    "ui_observer_root_accessibility": true
   },
   "referenceProfile": "free-09-chinese-20260106-6.0.3",
   "android": {

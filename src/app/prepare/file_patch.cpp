@@ -215,7 +215,7 @@ std::vector<std::string> prepare_file_patches(std::span<const PinnedFilePatch> p
                                    patch.id == "can-early-policy-api30";
 
         if (patch.ui_observer_root_accessibility &&
-            (patch.api != 30 || patch.scope != qinggan11_scope || !patch.original_navi ||
+            (patch.api != 30 || patch.scope != qinggan11_scope ||
              (patch.id != "can-early-policy-api30" && patch.id != "selinux-hash-api30"))) {
             throw VoyemuError("FILE_PATCH_PROFILE", "rooted UI observer policy scope differs");
         }

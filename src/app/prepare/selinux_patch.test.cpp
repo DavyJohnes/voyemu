@@ -527,6 +527,50 @@ int main(int argc, char **argv) {
         }
 
         check(wrong_api, "only API 28 and 30 policies can be bounded");
+        const auto observer_profile = [](std::string_view abi, unsigned api) {
+            const auto sha = std::string(64, 'a');
+
+            return Json{
+                    {"platform", "qinggan11"},
+                    {"board", "8155"},
+                    {"features",
+                     {{"ui_observer_required", true}, {"ui_observer_root_accessibility", true}}},
+                    {"android",
+                     {{"package", "system-images;android-" + std::to_string(api) + ";default;" +
+                                          std::string(abi)},
+                      {"development_kernel",
+                       {{"url", "https://github.com/voyemu/voyemu/releases/download/"
+                                "kernel-fixture-" +
+                                        sha.substr(0, 8) + "/Image"},
+                        {"sha256", sha},
+                        {"abi", abi},
+                        {"provenance",
+                         {{"source_revision", "fixture"},
+                          {"source_content_sha256", std::string(64, '1')},
+                          {"normalized_config_sha256", std::string(64, '2')},
+                          {"toolchain", "fixture"},
+                          {"configuration_deviations", Json::array()}}}}}}}};
+        };
+        const auto observer_scope_rejected = [](const Json &profile) {
+            try {
+                (void)qinggan11_ui_observer_policy_requested(profile);
+            } catch (const VoyemuError &error) {
+                return error.code() == "SELINUX_PATCH_SCOPE";
+            }
+
+            return false;
+        };
+
+        // The ARM64 and x86_64 API30 bases share the platform policy the observer rule extends.
+        check(qinggan11_ui_observer_policy_requested(observer_profile("arm64-v8a", 30)) &&
+                      qinggan11_ui_observer_policy_requested(observer_profile("x86_64", 30)),
+              "rooted observer accepts the API30 base of either guest ABI");
+        check(observer_scope_rejected(observer_profile("arm64-v8a", 28)),
+              "rooted observer rejects another API");
+        auto without_kernel = observer_profile("x86_64", 30);
+        without_kernel["android"].erase("development_kernel");
+        check(observer_scope_rejected(without_kernel),
+              "rooted observer requires a development kernel");
         check(rejects("unknown", 28, ""), "unknown policy transform rejected");
         std::cout << "five native SELinux file recipes passed\n";
 

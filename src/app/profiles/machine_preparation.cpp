@@ -1446,12 +1446,13 @@ void android_candidate_offline_policy_pin(const std::string &artifact, const std
         const bool qinggan11 = qinggan11_platform(profile),
                    original_navi = qinggan11 && original_navi_requested(profile),
                    shared = qinggan11 && !original_navi;
-        need((original_navi &&
-              expected ==
-                      (qinggan11_ui_observer_policy_requested(profile)
-                               ? qinggan11_ui_observer_policy_sha256
-                               : "e8f3b8cb54b3ec09280cf5c630f495b3202f1c9994e796c5a1cf707a5dcd6cf6")) ||
-                     (shared &&
+        const bool rooted_observer = qinggan11 && qinggan11_ui_observer_policy_requested(profile);
+        need((rooted_observer &&
+              expected == qinggan11_ui_observer_pins_for(original_navi).policy) ||
+                     (!rooted_observer && original_navi &&
+                      expected ==
+                              "e8f3b8cb54b3ec09280cf5c630f495b3202f1c9994e796c5a1cf707a5dcd6cf6") ||
+                     (!rooted_observer && shared &&
                       expected ==
                               "50e7563396d73b053a36a9022d31807121731ecc0ce51b695df65ec7d6838db6"),
              "offline API30 policy output pin differs");

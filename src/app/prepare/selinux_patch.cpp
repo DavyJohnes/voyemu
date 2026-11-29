@@ -373,9 +373,8 @@ bool qinggan11_ui_observer_policy_requested(const Json &profile) {
     const auto android = profile.value("android", Json::object());
 
     if (profile_scope(profile) != qinggan11_scope || !android.is_object() ||
-        android.value("package", std::string{}) != "system-images;android-30;default;arm64-v8a" ||
+        android_package_identity(android.value("package", std::string{})).api != 30 ||
         !profile_feature(profile, "ui_observer_required") ||
-        !profile_feature(profile, "original_navi") ||
         portable_development_kernel(profile).is_null()) {
         throw VoyemuError(
                 "SELINUX_PATCH_SCOPE",
@@ -505,9 +504,8 @@ std::string apply_qinggan11_can_early_property_patch(ProfileScope scope, unsigne
 std::string apply_selinux_context_patch(std::string_view id, unsigned api, std::string_view input,
                                         bool qinggan11, std::string_view dependency,
                                         bool original_navi, bool ui_observer_root_accessibility) {
-    if (ui_observer_root_accessibility &&
-        (api != 30 || id != "selinux-hash-api30" || !qinggan11 || !original_navi ||
-         dependency != "can-early-policy-api30")) {
+    if (ui_observer_root_accessibility && (api != 30 || id != "selinux-hash-api30" || !qinggan11 ||
+                                           dependency != "can-early-policy-api30")) {
         throw VoyemuError("SELINUX_PATCH_SCOPE",
                           "rooted UI observer hash has a different policy scope");
     }
@@ -518,7 +516,8 @@ std::string apply_selinux_context_patch(std::string_view id, unsigned api, std::
 
         if (qinggan11) {
             if (dependency == "can-early-policy-api30") {
-                pin = ui_observer_root_accessibility ? qinggan11_ui_observer_policy_mapping_sha256
+                pin = ui_observer_root_accessibility
+                              ? qinggan11_ui_observer_pins_for(original_navi).mapping
                       : original_navi
                               ? "8b7d6819e4429cec7a98a86d31366d6b7fc75ae03033d418b15f84ec1f9161c3"
                               : "38be4a4cdae3f201ae05de187700538cb460ff7958025ac1066208018c388387";
