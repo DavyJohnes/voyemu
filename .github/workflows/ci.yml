@@ -98,6 +98,15 @@ jobs:
                   echo "$sha256  $prefix/ksh.deb" | sha256sum --check
                   dpkg-deb --extract "$prefix/ksh.deb" "$prefix"
                   echo "VOYEMU_TEST_KSH=$prefix/bin/ksh93" >> "$GITHUB_ENV"
+            - name: Mount a second filesystem for the external machine fixture
+              run: |
+                  volume="$RUNNER_TEMP/machine-volume"
+                  truncate -s 1G "$volume.img"
+                  mkfs.ext4 -q "$volume.img"
+                  mkdir "$volume"
+                  sudo mount -o loop "$volume.img" "$volume"
+                  sudo chown "$(id -u):$(id -g)" "$volume"
+                  echo "VOYEMU_TEST_EXTERNAL_MACHINE_VOLUME=$volume" >> "$GITHUB_ENV"
             - run: |
                   ctest --test-dir .local/build/linux --label-exclude 'oem|deps' --output-on-failure --parallel 2 --no-tests=error --output-junit host-tests.xml
                   cmake -DHOST=linux-x64 "-DRESULT=$PWD/.local/build/linux/host-tests.xml" -P src/dev/ci/test-result.cmake
