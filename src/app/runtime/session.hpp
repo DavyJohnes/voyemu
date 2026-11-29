@@ -170,6 +170,9 @@ std::optional<std::string> resolved_home_component(std::string_view response,
                                                    std::string_view package);
 bool home_component_declared(std::string_view candidates, std::string_view component,
                              std::string_view package);
+// The HOME activity that Android resolves for its HOME intent, in any package; none while Android
+// still offers a choice or shows its fallback HOME.
+std::optional<std::string> selected_home_component(std::string_view response);
 bool primary_home_visible(std::string_view windows, std::string_view component);
 std::vector<std::string> primary_home_start_command(const std::string &component);
 Json home_start_result(const ProcessResult &result, const std::vector<std::string> &secrets = {});

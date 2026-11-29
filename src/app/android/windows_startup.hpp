@@ -463,6 +463,7 @@ enum class WindowsStartupPhase {
     state_verify,
     boot_completed,
     home_qualified,
+    // Retired: the session no longer reassigns HOME. Kept so later phases keep their numbers.
     home_declared,
     home_default,
     home_set,

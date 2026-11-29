@@ -51,8 +51,6 @@ std::optional<Phase> startup_post_write(Phase phase) {
         return Phase::wheel_verify;
     case Phase::state_submit:
         return Phase::state_verify;
-    case Phase::home_set:
-        return Phase::home_verify;
     case Phase::home_start:
         return Phase::home_windows;
     case Phase::secondary_wake:
@@ -1296,25 +1294,18 @@ void Session::advance_windows_android_transaction() {
 
         android.erase("last_error");
     };
-    auto home_args = [&](bool scoped) {
-        std::vector<std::string> arguments{"shell",
-                                           "cmd",
-                                           "package",
-                                           "resolve-activity",
-                                           "--brief",
-                                           "--user",
-                                           "0",
-                                           "-a",
-                                           "android.intent.action.MAIN",
-                                           "-c",
-                                           "android.intent.category.HOME"};
-
-        if (scoped) {
-            arguments.insert(arguments.end(),
-                             {"-p", android_spec_.at("home").at("package").get<std::string>()});
-        }
-
-        return arguments;
+    auto home_args = [] {
+        return std::vector<std::string>{"shell",
+                                        "cmd",
+                                        "package",
+                                        "resolve-activity",
+                                        "--brief",
+                                        "--user",
+                                        "0",
+                                        "-a",
+                                        "android.intent.action.MAIN",
+                                        "-c",
+                                        "android.intent.category.HOME"};
     };
     try {
         // At most a completed action plus one following launch per tick. No waiting here.
@@ -1511,7 +1502,7 @@ void Session::advance_windows_android_transaction() {
                 const bool multiple =
                         android_spec_.contains("features") &&
                         android_spec_.at("features").value("MultiDisplay", std::string{}) == "on";
-                const auto default_home = home_args(false);
+                const auto default_home = home_args();
                 const auto theme_queries = oem_theme_queries(android_spec_);
                 auto theme_query = [&](std::size_t index) {
                     const auto &query = theme_queries.at(index);
@@ -1615,12 +1606,10 @@ void Session::advance_windows_android_transaction() {
                 }
 
                 if (android_spec_.contains("home")) {
-                    if (resolved_home_component(
-                                sections[3],
-                                android_spec_.at("home").at("package").get<std::string>()) !=
+                    if (selected_home_component(sections[3]) !=
                         std::optional<std::string>{transaction.component}) {
                         invalidate_windows_android_readiness();
-                        transaction.phase = Phase::home_default;
+                        transaction.phase = Phase::home_qualified;
                         break;
                     }
 
@@ -1631,7 +1620,6 @@ void Session::advance_windows_android_transaction() {
                     }
 
                     primary_home_ready_ = true;
-                    transaction.attempted_mutations.erase("home-default");
                     transaction.attempted_mutations.erase("home-start");
                     android["home"] = {{"status", "visible_on_primary"},
                                        {"component", transaction.component},
@@ -2132,95 +2120,23 @@ void Session::advance_windows_android_transaction() {
                 break;
             }
             case Phase::home_qualified: {
-                auto result = read(home_args(true));
+                // The machine keeps the HOME it holds; the session never reassigns it.
+                auto result = read(home_args());
 
                 if (!result) {
                     return;
                 }
 
-                const auto package = android_spec_.at("home").at("package").get<std::string>();
-                auto component = resolved_home_component(result->output, package);
+                const auto component = selected_home_component(result->output);
 
-                if (android_spec_.at("home").contains("component")) {
-                    const auto configured = resolved_home_component(
-                            android_spec_.at("home").at("component").get<std::string>(), package);
+                if (!component) {
+                    android["home"] = {{"status", "not_selected"}};
 
-                    if (!configured) {
-                        throw VoyemuError("HOME_MISSING", "invalid configured primary component");
-                    }
-
-                    transaction.component = *configured;
-
-                    if (component != configured) {
-                        transaction.phase = Phase::home_declared;
-                        break;
-                    }
-                } else {
-                    if (!component) {
-                        throw VoyemuError("HOME_MISSING",
-                                          "primary does not resolve in its package");
-                    }
-
-                    transaction.component = *component;
-                }
-
-                transaction.phase = Phase::home_default;
-                break;
-            }
-            case Phase::home_declared: {
-                auto arguments = home_args(true);
-                arguments[3] = "query-activities";
-                auto result = read(arguments);
-
-                if (!result) {
                     return;
                 }
 
-                if (!home_component_declared(
-                            result->output, transaction.component,
-                            android_spec_.at("home").at("package").get<std::string>())) {
-                    throw VoyemuError("HOME_MISSING",
-                                      "configured primary is not a declared HOME activity");
-                }
-
-                transaction.phase = Phase::home_default;
-                break;
-            }
-            case Phase::home_default:
-            case Phase::home_verify: {
-                const auto phase = transaction.phase;
-                auto result = read(home_args(false));
-
-                if (!result) {
-                    return;
-                }
-
-                if (resolved_home_component(
-                            result->output,
-                            android_spec_.at("home").at("package").get<std::string>()) !=
-                    std::optional<std::string>{transaction.component}) {
-                    if (phase == Phase::home_verify) {
-                        throw VoyemuError("HOME_NOT_PERSISTED", "primary restoration not verified");
-                    }
-
-                    transaction.phase = Phase::home_set;
-                } else {
-                    transaction.phase = Phase::home_windows;
-                }
-
-                break;
-            }
-            case Phase::home_set: {
-                auto result =
-                        poll_windows_android_action({"shell", "cmd", "package", "set-home-activity",
-                                                     "--user", "0", transaction.component},
-                                                    true, "home-default");
-
-                if (!result) {
-                    return;
-                }
-
-                transaction.phase = Phase::home_verify;
+                transaction.component = *component;
+                transaction.phase = Phase::home_windows;
                 break;
             }
             case Phase::home_windows: {

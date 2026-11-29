@@ -28,6 +28,8 @@ Lifecycle commands take the path of a machine directory with `runtime.json`, rel
 
 `--multimedia=on|off` and `--cluster=on|off` select the guests of `start` and `restart`. The multimedia is on by default, and the cluster is on when the machine has one. At least one subsystem stays enabled, and a disabled subsystem starts no guest process. To change the selection, stop the session first or use `restart` with the new flags.
 
+Android starts the HOME activity that the machine holds. Preparation sets the HOME of the firmware; when the user selects another HOME in Android, later sessions start that one. The multimedia is ready once the selected HOME is visible on the main screen; while Android still offers a choice, the multimedia waits.
+
 ## Several machines
 
 Different machines run at the same time, each in its own session. Every start claims the Android console and ADB ports of its emulator before the emulator opens them, so starts that run at once receive different ports, and ports that another program listens on are skipped.

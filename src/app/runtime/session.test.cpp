@@ -5697,6 +5697,16 @@ int main(int argc, char **argv) try {
                                     "com.qinggan.app.launcher"));
     assert(!home_component_declared(std::string(65537, 'x'), home, "com.qinggan.app.launcher"));
     assert(!resolved_home_component(home + "\n" + home, "com.qinggan.app.launcher"));
+    // The session follows the HOME that Android resolves, whatever package holds it.
+    assert(selected_home_component(
+                   "priority=100\ncom.qinggan.app.launcher/.activity.MainActivity\n") == home);
+    assert(selected_home_component("priority=0\ncom.example.home/.Home\n") ==
+           "com.example.home/com.example.home.Home");
+    assert(!selected_home_component("android/com.android.internal.app.ResolverActivity"));
+    assert(!selected_home_component("com.android.settings/.FallbackHome"));
+    assert(!selected_home_component("No activity found"));
+    assert(!selected_home_component(home + "\n" + home));
+    assert(!selected_home_component(std::string(8193, 'x')));
     assert(primary_home_visible("Window #0 " + home + "\n mDisplayId=0 isOnScreen=true\n", home));
     assert(!primary_home_visible("Window #0 " + home + "\n mDisplayId=1 isOnScreen=true\n", home));
     assert(!primary_home_visible("Window #0 " + home + "\n mDisplayId=0 isOnScreen=false\n", home));

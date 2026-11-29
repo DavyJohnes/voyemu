@@ -287,9 +287,11 @@ bool multimedia_canvas_ready(const Json &record) {
     return matched == 1;
 }
 
-std::optional<std::string> resolved_home_component(std::string_view response,
-                                                   std::string_view package) {
-    if (response.size() > 8192 || package.empty()) {
+// The single component line of a resolve-activity --brief reply, expanded; with a package, only a
+// component of that package.
+static std::optional<std::string> brief_component(std::string_view response,
+                                                  std::string_view package) {
+    if (response.size() > 8192) {
         return std::nullopt;
     }
 
@@ -307,20 +309,39 @@ std::optional<std::string> resolved_home_component(std::string_view response,
             continue;
         }
 
-        if (found || !line.starts_with(std::string(package) + "/")) {
+        const auto slash = line.find('/');
+        const auto owner = line.substr(0, slash);
+
+        if (found || (!package.empty() && owner != package)) {
             return std::nullopt;
         }
 
-        const auto slash = line.find('/');
-
         if (line[slash + 1] == '.') {
-            line.insert(slash + 1, package);
+            line.insert(slash + 1, owner);
         }
 
         found = line;
     }
 
     return found;
+}
+
+std::optional<std::string> resolved_home_component(std::string_view response,
+                                                   std::string_view package) {
+    return package.empty() ? std::nullopt : brief_component(response, package);
+}
+
+std::optional<std::string> selected_home_component(std::string_view response) {
+    auto component = brief_component(response, {});
+
+    // The resolver of the android package offers a choice; FallbackHome runs before the user
+    // unlocks. Neither is a HOME that Android selected.
+    if (component && (component->starts_with("android/") ||
+                      *component == "com.android.settings/com.android.settings.FallbackHome")) {
+        return std::nullopt;
+    }
+
+    return component;
 }
 
 bool primary_home_visible(std::string_view windows, std::string_view component) {
@@ -575,71 +596,26 @@ bool Session::ensure_android_home() {
         return true;
     }
 
-    const auto &home = android_spec_["home"];
-    auto package = home.at("package").get<std::string>();
-    std::vector<std::string> intent{"shell",
-                                    "cmd",
-                                    "package",
-                                    "resolve-activity",
-                                    "--brief",
-                                    "--user",
-                                    "0",
-                                    "-a",
-                                    "android.intent.action.MAIN",
-                                    "-c",
-                                    "android.intent.category.HOME"};
-    auto scoped = intent;
-    scoped.insert(scoped.end(), {"-p", package});
-    auto qualified = adb(scoped, 2500);
-    auto component = qualified.exit_code || qualified.timed_out
-                             ? std::nullopt
-                             : resolved_home_component(qualified.output, package);
-
-    if (home.contains("component")) {
-        const auto requested = resolved_home_component(home.at("component").get<std::string>(),
-                                                       package);
-
-        if (!requested) {
-            throw VoyemuError("HOME_MISSING", "invalid configured primary component");
-        }
-
-        if (component != requested) {
-            auto query = scoped;
-            query[3] = "query-activities";
-            const auto declared = adb(query, 2500);
-
-            if (declared.timed_out || declared.exit_code ||
-                !home_component_declared(declared.output, *requested, package)) {
-                throw VoyemuError("HOME_MISSING",
-                                  "configured primary is not a declared HOME activity");
-            }
-
-            component = requested;
-        }
-    }
+    // The machine keeps the HOME it holds: preparation persists the firmware HOME and the user may
+    // select another one. The session never reassigns it and waits for the one Android resolves.
+    const auto current =
+            adb({"shell", "cmd", "package", "resolve-activity", "--brief", "--user", "0", "-a",
+                 "android.intent.action.MAIN", "-c", "android.intent.category.HOME"},
+                2500);
+    const auto component = current.exit_code || current.timed_out
+                                   ? std::nullopt
+                                   : selected_home_component(current.output);
 
     if (!component) {
-        throw VoyemuError("HOME_MISSING", "configured primary does not resolve in its package");
-    }
+        deliveries_["android"]["home"] = {{"status", "not_selected"}};
 
-    auto current = adb(intent, 2500);
-
-    if (current.exit_code || current.timed_out ||
-        resolved_home_component(current.output, package) != component) {
-        auto set = adb({"shell", "cmd", "package", "set-home-activity", "--user", "0", *component},
-                       2500);
-        current = adb(intent, 2500);
-
-        if (set.exit_code || set.timed_out || current.exit_code || current.timed_out ||
-            resolved_home_component(current.output, package) != component) {
-            throw VoyemuError("HOME_NOT_PERSISTED", "primary restoration failed");
-        }
+        return false;
     }
 
     auto windows = adb({"shell", "dumpsys", "window", "windows"}, 2500);
 
     if (windows.exit_code || windows.timed_out) {
-        throw VoyemuError("HOME_WINDOW", "primary observation unavailable");
+        throw VoyemuError("HOME_WINDOW", "HOME observation unavailable");
     }
 
     if (!primary_home_visible(windows.output, *component)) {
@@ -647,7 +623,7 @@ bool Session::ensure_android_home() {
         record_home_start(deliveries_["android"], start, {session_id_, android_boot_nonce_});
 
         if (deliveries_["android"]["home_start"].at("reason") != "accepted") {
-            throw VoyemuError("HOME_START", "configured primary did not start " +
+            throw VoyemuError("HOME_START", "selected HOME did not start " +
                                                     deliveries_["android"]["home_start"].dump());
         }
 
