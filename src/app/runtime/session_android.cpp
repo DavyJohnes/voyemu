@@ -6,6 +6,12 @@
 namespace voyemu {
 using namespace session_detail;
 
+namespace {
+// After `emu kill` the SDK emulator waits this long for a graceful exit before it kills itself.
+// Voyemu sets the wait explicitly and waits a little longer for the owned ports to close.
+constexpr int android_graceful_exit_seconds = 20;
+} // namespace
+
 void validate_app_launch(const std::string &package, const std::string &screen,
                          const std::string &boot_id) {
     static const std::regex shape(R"(^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$)");
@@ -452,6 +458,8 @@ void Session::attach_android(const Json &input, bool explicit_cold_boot) {
     auto sdk = specification.at("android_sdk_root").get<std::string>();
     spec.environment["ANDROID_HOME"] = sdk;
     spec.environment["ANDROID_SDK_ROOT"] = sdk;
+    spec.environment["ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL"] =
+            std::to_string(android_graceful_exit_seconds);
 
     for (const auto &[key, value] : renderer_environment) {
         spec.environment[key] = value;
@@ -1182,7 +1190,8 @@ void Session::stop_android(std::unique_lock<std::recursive_mutex> &state, bool s
         }
     }
 
-    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    deadline = std::chrono::steady_clock::now() +
+               std::chrono::seconds(android_graceful_exit_seconds + 5);
 
     while (!released() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
