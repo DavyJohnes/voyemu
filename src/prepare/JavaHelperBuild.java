@@ -665,7 +665,8 @@ public final class JavaHelperBuild {
                 !name.startsWith("/") && !name.contains("\\") && !name.contains(".."),
                 "unsafe JAR entry");
         JarEntry entry = new JarEntry(name);
-        entry.setTime(0);
+        // The 1980 local time of the archive entries; main fixes the time zone to UTC.
+        entry.setTimeLocal(java.time.LocalDateTime.of(1980, 1, 1, 0, 0));
         out.putNextEntry(entry);
         out.write(bytes);
         out.closeEntry();
@@ -734,6 +735,10 @@ public final class JavaHelperBuild {
     }
 
     public static void main(String[] args) throws Exception {
+        // ZipOutputStream writes entry times through the default time zone; UTC keeps the archive
+        // bytes the same on every host and runner.
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"));
+
         if (args.length == 4 && args[0].equals("asset")) {
             asset(
                     ordinary(Path.of(args[1])),
