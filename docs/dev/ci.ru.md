@@ -8,13 +8,13 @@
 
 | Задание | Среда | Что делает |
 | --- | --- | --- |
-| `source-fixtures` | Ubuntu 24.04, macOS 15, Windows Server 2022 | Устанавливает закреплённые общедоступные инструменты для тестовых данных, собирает `native_component_test` и запускает проверки поведения с меткой `source-fixture`, исключая `oem`; если набора нет или тест пропущен, задание завершается ошибкой |
-| `lint` | Ubuntu 24.04 | Настраивает дерево Linux с Zig и запускает `lint` с закреплёнными средствами форматирования, Checkstyle, clang-tidy, Error Prone, библиотеками Java, D8 и apksigner |
-| `linux` | Ubuntu 24.04 | Собирает дерево Linux с Zig, запускает `voyemu --help` и CTest без меток `oem` и `deps` |
-| `tidy-check-windows` | Ubuntu 24.04 | Настраивает дерево кросс-сборки для Windows с Zig и запускает `tidy-check` |
-| `macos-native` | macOS 15 | Собирает с SDK из Command Line Tools и графикой, как релиз, запускает `voyemu --help`, проверяет подпись кода и запускает CTest без меток `oem` и `deps` |
-| `windows-cross` | Ubuntu 24.04 | Собирает Windows кросс-сборкой, проверяет отсутствие PDB и запускает выбранные поведенческие PE-тесты под закреплённым Wine |
-| `windows-native` | Windows Server 2022 | Собирает на Windows, запускает `voyemu.exe --help` и CTest без меток `oem` и `deps` |
+| `source-fixtures`, Preparation Linux/macOS/Windows | Ubuntu 24.04, macOS 15, Windows Server 2022 | Устанавливает закреплённые общедоступные инструменты для тестовых данных, собирает `native_component_test` и запускает проверки поведения с меткой `source-fixture`, исключая `oem`; если набора нет или тест пропущен, задание завершается ошибкой |
+| `lint`, Lint | Ubuntu 24.04 | Настраивает дерево Linux с Zig и запускает `lint` с закреплёнными средствами форматирования, Checkstyle, clang-tidy, Error Prone, библиотеками Java, D8 и apksigner |
+| `linux`, Build Linux | Ubuntu 24.04 | Собирает дерево Linux с Zig, запускает `voyemu --help` и CTest без меток `oem` и `deps` |
+| `tidy-check-windows`, Lint Windows | Ubuntu 24.04 | Настраивает дерево кросс-сборки для Windows с Zig и запускает `tidy-check` |
+| `macos-native`, Build macOS | macOS 15 | Собирает с SDK из Command Line Tools и графикой, как релиз, запускает `voyemu --help`, проверяет подпись кода и запускает CTest без меток `oem` и `deps` |
+| `windows-cross`, Build WINE Linux | Ubuntu 24.04 | Собирает Windows кросс-сборкой, проверяет отсутствие PDB и запускает выбранные поведенческие PE-тесты под закреплённым Wine |
+| `windows-native`, Build Windows | Windows Server 2022 | Собирает на Windows, запускает `voyemu.exe --help` и CTest без меток `oem` и `deps` |
 
 Задания повторяют команды [проверок](checks.ru.md), [сборки](build.ru.md) и [тестов](tests.ru.md), поэтому локальный запуск воспроизводит сбой CI. После сборки `linux`, `macos-native` и `windows-cross` печатают размер лаунчера и его секций (`size -A`, `size -m`, `objdump -h`), а `windows-native` — размер файла, чтобы сравнивать размер между коммитами. Задания нативной сборки запускают слой хоста с `--label-exclude 'oem|deps'`. Матрица `source-fixtures` добавляет проверки с общедоступными закреплёнными инструментами и по именам сверяет, что прошёл каждый обязательный набор. Задания нативной сборки требуют JVM-тесты наблюдателя и Passion MCU на каждом хосте, а на POSIX также проверяют тёплый перезапуск и переносимость QNX. CI сообщает о допустимых пропусках проверок необязательных кодеков и проверок Wine и POSIX на нативном Windows. Остальные пропуски завершают задание ошибкой. Для приёмки гостей нужен отдельный прогон. Строгие тесты с оригиналами требуют их импорта и без них завершаются ошибкой. См. [метки тестов](tests.ru.md#регистрация-и-метки).
 

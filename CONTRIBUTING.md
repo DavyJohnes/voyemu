@@ -61,6 +61,6 @@ Use exact dependency versions, the latest release unless a reason is recorded. P
 
 ## Pull requests
 
-Merging a pull request or pushing directly to `main` requires a successful `Lint (Linux x64, Zig)` check from GitHub Actions on the change. For a direct push, first run the `ci` workflow on a branch with the same commit.
+Merging a pull request or pushing directly to `main` requires a successful `Lint` check from GitHub Actions on the change. For a direct push, first run the `ci` workflow on a branch with the same commit.
 
 One pull request serves one purpose. Its description names the checks run, the checks skipped and why. OEM files, machine disks, tokens and other secrets are never attached.

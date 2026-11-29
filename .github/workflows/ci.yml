@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
     source-fixtures:
-        name: Source fixtures (${{ matrix.host }})
+        name: Preparation ${{ matrix.host == 'macos-arm64' && 'macOS' || matrix.host == 'windows-x64' && 'Windows' || 'Linux' }}
         strategy:
             fail-fast: false
             matrix:
@@ -54,7 +54,7 @@ jobs:
             - run: cmake -DRESULT="$PWD/.local/build/source-fixtures/source-fixtures.xml" -P src/dev/ci/test-result.cmake
 
     lint:
-        name: Lint (Linux x64, Zig)
+        name: Lint
         runs-on: ubuntu-24.04
         timeout-minutes: 60
         steps:
@@ -70,7 +70,7 @@ jobs:
 
     linux:
         if: ${{ !inputs.macos_only }}
-        name: Linux x64 Release (Zig)
+        name: Build Linux
         runs-on: ubuntu-24.04
         timeout-minutes: 60
         steps:
@@ -113,7 +113,7 @@ jobs:
 
     tidy-check-windows:
         if: ${{ !inputs.macos_only }}
-        name: clang-tidy check (Windows x64 MinGW, Zig cross-build)
+        name: Lint Windows
         runs-on: ubuntu-24.04
         timeout-minutes: 60
         steps:
@@ -129,7 +129,7 @@ jobs:
 
     macos-native:
         if: ${{ !inputs.windows_only }}
-        name: macOS arm64 Release (Zig native, Command Line Tools SDK)
+        name: Build macOS
         runs-on: macos-15
         timeout-minutes: 45
         env:
@@ -155,7 +155,7 @@ jobs:
 
     windows-cross:
         if: ${{ !inputs.macos_only }}
-        name: Windows x64 MinGW Release (Zig cross-build, Wine)
+        name: Build WINE Linux
         runs-on: ubuntu-24.04
         timeout-minutes: 45
         env:
@@ -197,7 +197,7 @@ jobs:
 
     windows-native:
         if: ${{ !inputs.macos_only }}
-        name: Windows x64 MinGW Release (Zig native)
+        name: Build Windows
         runs-on: windows-2022
         timeout-minutes: 60
         defaults:
