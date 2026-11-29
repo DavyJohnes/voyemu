@@ -142,6 +142,8 @@ The original owner can read a restart receipt after a later session starts, whil
 
 `session.stop` checks that its session has stopped and released its resources.
 
+On Linux and macOS, for a Free machine with two displays, the supervisor checks the SDK receiver's completion acknowledgement before it requests the secondary launcher service. Readiness requires a fresh observation of the display and its visible launcher. `session.status` reports a timeout, a nonzero exit code or a missing acknowledgement under `deliveries.android.stage_errors.display`.
+
 ## Power and reboot
 
 `multimedia.power` requires session ownership and a boolean `enabled` field and starts or stops Android only. The result contains `enabled`, `changed`, `android_generation`, `android_pid` (`null` after a stop), `process_alive`, `verified`, `qnx_unchanged: true` and `source: "supervisor.android_lifecycle"`. When the operation stopped Android, `shutdown` confirms that the wrapper ended and the ports were released. Application readiness is checked separately.

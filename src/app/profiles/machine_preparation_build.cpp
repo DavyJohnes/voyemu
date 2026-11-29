@@ -1,4 +1,5 @@
 #include "android_boot_pins.hpp"
+#include "android_multidisplay.hpp"
 #include "machine_preparation_internal.hpp"
 #include "profile_catalog.hpp"
 #include "qinggan11_startup.hpp"
@@ -352,11 +353,8 @@ void android_candidate_start_multidisplay(ChildProcess &child, const std::filesy
     ProcessSpec command;
     command.executable = adb;
     command.directory = stage;
-    command.arguments = {
-            "-s", "emulator-" + std::to_string(port), "shell",
-            shell_line({"am", "broadcast", "--receiver-foreground", "--user", "0", "-a",
-                        "com.android.emulator.multidisplay.START", "-n",
-                        "com.android.emulator.multidisplay/.MultiDisplayServiceReceiver"})};
+    command.arguments = {"-s", "emulator-" + std::to_string(port), "shell",
+                         shell_line(android_multidisplay_wake_command())};
     command.environment = {
             {"TMPDIR", stage.string()}, {"TMP", stage.string()}, {"TEMP", stage.string()}};
 
@@ -383,8 +381,7 @@ void android_candidate_start_multidisplay(ChildProcess &child, const std::filesy
     need(!result.timed_out && result.exit_code == 0,
          "SDK startup broadcast failed: timed_out=" + std::to_string(result.timed_out) +
                  " exit=" + std::to_string(result.exit_code));
-    const auto rows = lines(result.output);
-    need(std::count(rows.begin(), rows.end(), "Broadcast completed: result=0") == 1,
+    need(android_multidisplay_wake_acknowledged(result.output),
          "SDK startup broadcast completion ACK missing");
 }
 

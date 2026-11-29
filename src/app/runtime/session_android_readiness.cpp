@@ -1,3 +1,4 @@
+#include "android_multidisplay.hpp"
 #include "error.hpp"
 #include "session_internal.hpp"
 
@@ -805,15 +806,25 @@ void Session::prepare_android_displays() {
 
         if (!android_display_activated_ && now >= next_display_activation_) {
             next_display_activation_ = now + std::chrono::seconds(2);
-            const auto wake =
-                    passion ? ProcessResult{}
-                            : adb({"shell", "am", "broadcast", "--user", "0", "-a",
-                                   "com.android.emulator.multidisplay.START", "-n",
-                                   "com.android.emulator.multidisplay/.MultiDisplayServiceReceiver"},
-                                  2500);
 
-            if (wake.exit_code || wake.timed_out) {
-                throw VoyemuError("ANDROID_DISPLAY", "secondary provider wake failed");
+            if (!passion) {
+                auto command = android_multidisplay_wake_command();
+                command.insert(command.begin(), "shell");
+                const auto wake = adb(command, 2500);
+
+                if (wake.timed_out) {
+                    throw VoyemuError("ANDROID_DISPLAY", "secondary provider wake timed out");
+                }
+
+                if (wake.exit_code != 0) {
+                    throw VoyemuError("ANDROID_DISPLAY", "secondary provider wake exit=" +
+                                                                 std::to_string(wake.exit_code));
+                }
+
+                if (!android_multidisplay_wake_acknowledged(wake.output)) {
+                    throw VoyemuError("ANDROID_DISPLAY",
+                                      "secondary provider wake acknowledgement missing");
+                }
             }
 
             const auto service = adb({"shell", "am", "startservice", "-n",

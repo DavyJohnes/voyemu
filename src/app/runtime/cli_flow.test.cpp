@@ -124,6 +124,61 @@ static int fixture_presentation_probe(const std::filesystem::path &root,
     return 1;
 }
 
+static void verify_secondary_display_wake(const std::filesystem::path &root,
+                                          const std::function<Json()> &observe_android) {
+    const auto mode = root / "secondary-wake-fixture.json";
+    const auto repair = root / "repair-required";
+    const auto window = root / "display-hold";
+    auto wait = [&](const auto &matches, const char *failure) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (matches(observe_android())) {
+                return;
+            }
+
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+
+        throw std::runtime_error(failure);
+    };
+    auto expected_error = [&](std::string_view message) {
+        wait(
+                [&](const Json &android) {
+                    return android.value("home", Json::object()).value("status", std::string{}) ==
+                                   "visible_on_primary" &&
+                           android.value("stage_errors", Json::object())
+                                           .value("display", std::string{}) == message;
+                },
+                "secondary activation did not record the expected failure after primary HOME");
+        require(std::filesystem::exists(repair),
+                "unconfirmed wake dispatched the secondary service");
+    };
+
+    expected_error("ANDROID_DISPLAY: secondary provider wake acknowledgement missing");
+    require(read_private_json(root / "readiness-probes.json").at("foreground") == true,
+            "secondary wake did not request the foreground receiver");
+    write_private_json(mode, {{"result", "exit"}});
+    expected_error("ANDROID_DISPLAY: secondary provider wake exit=7");
+    write_private_json(mode, {{"result", "timeout"}});
+    expected_error("ANDROID_DISPLAY: secondary provider wake timed out");
+
+    write_private_json(mode, {{"result", "success"}});
+    wait(
+            [&](const Json &android) {
+                return !std::filesystem::exists(repair) && !android.contains("displays");
+            },
+            "confirmed wake did not request the secondary service, or visibility was unverified");
+    std::filesystem::remove(window);
+    wait(
+            [&](const Json &android) {
+                return android.value("displays", Json::object()).value("status", std::string{}) ==
+                               "both_guest_displays_ready" &&
+                       android.value("stage_errors", Json::object()).empty();
+            },
+            "visible secondary display did not reach readiness after an acknowledged wake");
+}
+
 int main(int argc, char **argv) try {
     // The descendant holder serves the POSIX orphan recovery flow below.
     if (!os::host_windows && argc == 4 &&
@@ -173,6 +228,7 @@ int main(int argc, char **argv) try {
     const bool clock_service = argc == 4 && std::string(argv[3]) == "--clock-service";
     const bool clock_observation = argc == 4 && std::string(argv[3]) == "--clock-observation";
     const bool canonical_api = argc == 4 && std::string(argv[3]) == "--canonical-api";
+    const bool secondary_wake = argc == 4 && std::string(argv[3]) == "--secondary-display-wake";
     const bool warm_reboot = argc == 4 && std::string(argv[3]) == "--android-warm-reboot";
     const bool api_first_bind = argc == 4 && std::string(argv[3]) == "--api-first-bind";
     const bool check_portable = argc == 4 && std::string(argv[3]) == "--check-portable";
@@ -897,7 +953,7 @@ int main(int argc, char **argv) try {
         launch["wheel_adapter"] = {{"authority", "com.voyemu.input.wheel"},
                                    {"routes", {{"menu", 3074}}}};
 
-        if (latency || slow_startup || clock_flow) {
+        if (latency || slow_startup || clock_flow || secondary_wake) {
             std::ofstream(root / "canvas-fixture") << "host canvas observation fixture";
             launch["env"]["DYLD_INSERT_LIBRARIES"] = "";
             launch["home"] = {{"package", "com.qinggan.app.launcher"}};
@@ -1381,7 +1437,7 @@ int main(int argc, char **argv) try {
                     "fresh API fixture unexpectedly has a cached activation");
         }
 
-        if (canonical_api || api_first_bind || warm_reboot) {
+        if (canonical_api || api_first_bind || warm_reboot || secondary_wake) {
             try {
                 const auto named = configuration / qinggan09_profile();
 
@@ -1400,6 +1456,14 @@ int main(int argc, char **argv) try {
                              {"integrity_audited", false}});
                 }
 
+                if (secondary_wake) {
+                    std::ofstream(root / "repair-required") << "secondary service has not run";
+                    std::ofstream(root / "display-hold") << "secondary HOME is not visible";
+                    write_private_json(root / "readiness-probes.json", Json::object());
+                    write_private_json(root / "secondary-wake-fixture.json",
+                                       {{"result", "missing"}});
+                }
+
                 const auto input = root / ".local/build/canonical-api-start.json";
                 write_private_json(input, {{"schema", 1},
                                            {"request_id", random_token()},
@@ -1412,6 +1476,19 @@ int main(int argc, char **argv) try {
                 require(started.exit_code == 0, "canonical API machine failed: " + started.output);
                 const auto response = Json::parse(started.output);
                 require(response.at("ok") == true, "canonical API start not accepted");
+
+                if (secondary_wake) {
+                    verify_secondary_display_wake(root, [&] {
+                        return json({"status"}).at("deliveries").at("android");
+                    });
+                    json({"stop"});
+                    require(tcp_port_free(port) && tcp_port_free(port + 1),
+                            "secondary display fixture left owned SDK listeners");
+                    require_disks();
+                    std::filesystem::remove_all(root);
+
+                    return 0;
+                }
 
                 if (!api_first_bind) {
                     const auto operation = [&](const char *op,

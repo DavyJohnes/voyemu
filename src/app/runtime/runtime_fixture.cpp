@@ -876,7 +876,34 @@ int fixture_main(int argc, char **argv) {
                     }
                 }
 
-                std::cout << "Broadcast completed\n";
+                if (std::filesystem::exists(root / "secondary-wake-fixture.json")) {
+                    auto probes = voyemu::read_private_json(root / "readiness-probes.json");
+                    probes["foreground"] = std::any_of(argv + 6, argv + argc, [](const char *arg) {
+                        return std::string_view(arg) == "--receiver-foreground";
+                    });
+                    voyemu::write_private_json(root / "readiness-probes.json", probes);
+                    const auto mode =
+                            voyemu::read_private_json(root / "secondary-wake-fixture.json")
+                                    .at("result");
+
+                    if (mode == "missing") {
+                        std::cout << "untrusted prefix Broadcast completed: result=0\n";
+
+                        return 0;
+                    }
+
+                    if (mode == "timeout") {
+                        std::this_thread::sleep_for(std::chrono::seconds(3));
+                    }
+
+                    if (mode == "exit") {
+                        std::cout << "Broadcast completed: result=0\r\n";
+
+                        return 7;
+                    }
+                }
+
+                std::cout << "Broadcast completed: result=0\r\n";
 
                 return 0;
             }

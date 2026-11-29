@@ -867,6 +867,10 @@ if(BUILD_TESTING)
     voyemu_add_test(cli_arguments LABELS host TIMEOUT 15 RUN_SERIAL COMMAND cli_flow_test $<TARGET_FILE:voyemu> $<TARGET_FILE:runtime_fixture> --arguments-only)
     if(NOT WIN32)
         voyemu_add_test(android_warm_reboot LABELS host TIMEOUT 90 RUN_SERIAL COMMAND cli_flow_test $<TARGET_FILE:voyemu> $<TARGET_FILE:runtime_fixture> --android-warm-reboot)
+        voyemu_add_test(android_secondary_display_wake LABELS host TIMEOUT 100 RUN_SERIAL COMMAND cli_flow_test $<TARGET_FILE:voyemu> $<TARGET_FILE:runtime_fixture> --secondary-display-wake)
+        if(VOYEMU_LINUX)
+            set_tests_properties(android_secondary_display_wake PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software")
+        endif()
     endif()
     # The session flows start supervised machines whose Android audio, JSON automation and
     # runtime SDK steps are not ported to Linux yet.
