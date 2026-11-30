@@ -263,7 +263,6 @@ final class ViewServer implements AutoCloseable {
             socket.connect(
                     new InetSocketAddress("127.0.0.1", ownedPort),
                     interruptible ? Math.min(timeout, 250) : timeout);
-            socket.setSoTimeout(timeout);
             socket.getOutputStream().write((command + "\n").getBytes(StandardCharsets.US_ASCII));
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             byte[] buffer = new byte[4096];
@@ -278,7 +277,7 @@ final class ViewServer implements AutoCloseable {
                 int count =
                         interruptible
                                 ? readInterruptibly(socket, input, buffer, deadline)
-                                : input.read(buffer);
+                                : readBefore(socket, input, buffer, deadline);
 
                 if (count < 0) {
                     break;
@@ -318,6 +317,28 @@ final class ViewServer implements AutoCloseable {
                     .onUnmappableCharacter(CodingErrorAction.REPORT)
                     .decode(ByteBuffer.wrap(bytes.toByteArray()))
                     .toString();
+        }
+    }
+
+    /** Reads with a socket timeout recomputed for every read, so the reply ends by the deadline. */
+    private static int readBefore(Socket socket, InputStream input, byte[] buffer, long deadline)
+            throws Exception {
+        long remaining = deadline - android.os.SystemClock.uptimeMillis();
+
+        if (remaining <= 0) {
+            throw new IllegalStateException("deadline");
+        }
+
+        socket.setSoTimeout((int) Math.min(5000, remaining));
+
+        try {
+            return input.read(buffer);
+        } catch (java.net.SocketTimeoutException timeout) {
+            if (android.os.SystemClock.uptimeMillis() >= deadline) {
+                throw new IllegalStateException("deadline");
+            }
+
+            throw timeout;
         }
     }
 

@@ -625,9 +625,8 @@ public final class ObserverMain {
                 readAttachedWindow(scope, read, window, w, ordinal);
             } catch (Exception error) {
                 // checkstyle-allow IllegalCatch: any failed window read becomes a recorded failure
-                if (scope.parallel) {
-                    check(true, "deadline");
-                }
+                // An expired deadline ends the whole read instead of failing each later window.
+                check(true, "deadline");
 
                 unavailable.put(window.hash);
                 failures.put(windowReadFailure(error, window, windowReadStarted, read.dump));
@@ -655,9 +654,7 @@ public final class ObserverMain {
                     .put("matched_count", read.matchedCount);
         }
 
-        if (scope.parallel) {
-            check(true, "deadline");
-        }
+        check(true, "deadline");
 
         return surface;
     }
@@ -723,6 +720,7 @@ public final class ObserverMain {
         read.dump = VIEW_SERVER.dump(window, DEADLINES.get(), scope.parallel);
         GuestPhase.mark(GuestPhase.Phase.DUMP_END, SystemClock.uptimeMillis(), ordinal);
         java.util.List<ViewDump.Node> parsed = ViewDump.parse(read.dump);
+        check(true, "deadline");
         java.util.Map<String, int[]> screenBounds = ViewProperties.bounds(parsed);
         boolean windowMetadataComplete = !parsed.isEmpty();
 
