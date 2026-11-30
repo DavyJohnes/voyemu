@@ -4238,11 +4238,20 @@ int main(int argc, char **argv) try {
             require(initial_release.value("accepted", false), "initial release rejected");
             const auto release_sequence = initial_release.at("event_sequence");
 
+            unsigned arms = 0;
             auto arm = [&](const char *operation, int milliseconds = 600) {
                 std::filesystem::remove(root / "adb-gate-held");
                 std::filesystem::remove(root / "adb-gate-release");
-                write_private_json(root / "adb-gate.json",
-                                   {{"operation", operation}, {"milliseconds", milliseconds}});
+                std::filesystem::remove(root / "adb-gate-done");
+                write_private_json(root / "adb-gate.json", {{"operation", operation},
+                                                            {"milliseconds", milliseconds},
+                                                            {"arm", ++arms}});
+            };
+            // The gate ends at release or at its bound, whichever comes first. A reply that
+            // waited for the gated command can only arrive after the gate wrote its end marker.
+            auto gate_ended = [&]() {
+                return std::filesystem::exists(root / "adb-gate-done") &&
+                       read_private_json(root / "adb-gate-done").value("arm", 0u) == arms;
             };
             auto held = [&]() {
                 const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -4267,7 +4276,8 @@ int main(int argc, char **argv) try {
                 require(result.value("ok", false) && result["state"]["raw_oem"]["speed"] == speed,
                         "concurrent patch lost source");
                 std::cout << Json{{"control_reply_ms", ms}, {"target_speed", speed}}.dump() << '\n';
-                require(ms < 150, "patch blocked behind bounded ADB: " + std::to_string(ms) + "ms");
+                require(!gate_ended(),
+                        "patch blocked behind bounded ADB: " + std::to_string(ms) + "ms");
 
                 return result["state"]["sequence"].get<unsigned>();
             };

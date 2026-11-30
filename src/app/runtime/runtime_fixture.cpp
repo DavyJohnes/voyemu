@@ -585,6 +585,11 @@ int fixture_main(int argc, char **argv) {
                        std::chrono::steady_clock::now() < until) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
+
+                // A reply that arrives before this marker did not wait for the gated command.
+                voyemu::write_private_json(
+                        root / "adb-gate-done",
+                        {{"operation", operation}, {"arm", config.value("arm", voyemu::Json())}});
             };
 
             if (argc == 4 && std::string_view(argv[3]) == "root" &&
