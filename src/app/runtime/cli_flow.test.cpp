@@ -4411,11 +4411,13 @@ int main(int argc, char **argv) try {
             const int before = read_private_json(root / "readiness-probes.json").value("theme", 0);
             bool polled = false;
             const auto next = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            auto polled_at = next;
 
             while (std::chrono::steady_clock::now() < next) {
                 if (read_private_json(root / "readiness-probes.json").value("theme", 0) >=
                     before + 2) {
                     polled = true;
+                    polled_at = std::chrono::steady_clock::now();
                     break;
                 }
 
@@ -4434,13 +4436,17 @@ int main(int argc, char **argv) try {
             const auto revision = changed["state"]["sequence"];
             bool applied = false;
             Json last_status = changed, publication_samples = Json::array();
-            // Windows uses a framed readiness transaction around the protected receipt. Its
-            // three-second maintenance interval is still much longer than this full publication
-            // budget.
-            constexpr auto delivery_budget = std::chrono::milliseconds(os::host_windows ? 1500
-                                                                                        : 500);
+            // Windows acknowledges the update only after five framed guest actions, two of them
+            // complete health observations and each with two AVD identity fences, so its duration
+            // follows the speed of the host. The update must not wait for maintenance: the next
+            // maintenance cycle starts three seconds after the observed poll completes, so a
+            // delivery that waited for it misses this deadline on every host. The margin covers
+            // the lag of observing the poll.
+            const auto delivery_deadline =
+                    os::host_windows ? polled_at + std::chrono::milliseconds(3000 - 50)
+                                     : started + std::chrono::milliseconds(500);
 
-            while (std::chrono::steady_clock::now() - started < delivery_budget) {
+            while (std::chrono::steady_clock::now() < delivery_deadline) {
                 last_status = request(endpoint, {{"op", "status"}, {"session_id", first_id}});
                 const auto &a = last_status["deliveries"]["android"];
                 const auto published = read_private_json(root / "full-input.json");
