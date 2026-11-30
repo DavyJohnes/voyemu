@@ -171,6 +171,78 @@ final class Artifacts {
         return Map.copyOf(produced);
     }
 
+    /**
+     * Requires that the install entries reach every declared component, directly, through a patch
+     * input or use, or through the definition of another reached component. An unreached component
+     * is never built, so the feature it carries would be silently missing from the machine.
+     */
+    static void requireComponentsInstalled(Map<String, Object> data, Path recipe) throws Exception {
+        if (!data.containsKey("components")) {
+            return;
+        }
+
+        Map<String, Object> components = Json.obj(data, "components"),
+                patches = data.containsKey("patches") ? Json.obj(data, "patches") : Map.of();
+        List<String> pending = new ArrayList<>();
+        Set<String> reached = new java.util.HashSet<>();
+
+        for (Object item : Json.list(data.get("install"))) {
+            Object artifact = Json.object(item).get("artifact");
+
+            if (artifact instanceof String reference) {
+                pending.add(reference);
+            }
+        }
+
+        while (!pending.isEmpty()) {
+            String reference = pending.remove(pending.size() - 1);
+
+            if (!reached.add(reference)) {
+                continue;
+            }
+
+            Object node = null;
+
+            if (reference.startsWith("patched:")) {
+                node = patches.get(reference.substring("patched:".length()));
+            } else if (reference.startsWith("component:")
+                    && components.get(reference.substring("component:".length()))
+                            instanceof String directory) {
+                Path config =
+                        Storage.confined(Storage.confined(recipe, directory), "component.json");
+                // A missing definition fails where the build resolves the component.
+                node = Files.isRegularFile(config) ? Json.parse(Files.readString(config)) : null;
+            }
+
+            references(node, pending);
+        }
+
+        for (String name : new TreeSet<>(components.keySet())) {
+            Failure.require(
+                    reached.contains("component:" + name),
+                    "PREPARATION_COMPONENT_UNUSED",
+                    "Declared component is not installed: " + name,
+                    2);
+        }
+    }
+
+    // Collects the component and patch references among the string values of a JSON value.
+    private static void references(Object node, List<String> result) {
+        if (node instanceof String text) {
+            if (text.startsWith("component:") || text.startsWith("patched:")) {
+                result.add(text);
+            }
+        } else if (node instanceof Map<?, ?> map) {
+            for (Object value : map.values()) {
+                references(value, result);
+            }
+        } else if (node instanceof List<?> list) {
+            for (Object value : list) {
+                references(value, result);
+            }
+        }
+    }
+
     Path resolve(String ref) throws Exception {
         if (produced.containsKey(ref)) {
             return produced.get(ref);

@@ -620,6 +620,7 @@ public final class PreparationMain {
         Map<String, Object> sourcePins = stepSourcePins(root, profile);
         plan.put("machine_ready", false);
         plan.put("guest_started", false);
+        Artifacts.requireComponentsInstalled(profile.data(), registry.sourceDirectory(profile));
 
         if (operation.equals("plan")) {
             registry.verifySource(profile);

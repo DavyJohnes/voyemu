@@ -111,7 +111,14 @@ public final class PreparationMainTest {
                             "patches",
                             Map.of("sample", Map.of("steps", List.of("test.json"))),
                             "install",
-                            List.of());
+                            List.of(
+                                    Map.of(
+                                            "artifact",
+                                            "component:sample",
+                                            "type",
+                                            "file",
+                                            "target",
+                                            "/system/framework/sample.jar")));
             Path json = profile.resolve("profile.json");
             Files.writeString(json, Json.write(definition));
             Map<String, Object> request =

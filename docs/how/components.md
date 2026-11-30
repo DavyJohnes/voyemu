@@ -35,7 +35,7 @@ A pinned recipe for a translated ARM64 APK can place an ARM64 JNI library inside
 
 After recipes, three sections of `profile.json` finish the guest:
 
-- `install` places artifacts into the guest image: OEM originals, patched files, components and pinned `files/` entries, each with a target path and mode. A file with `merge` set to `lines` keeps the file of the Android base and adds each line of its source that the file lacks, such as one mount rule in the fstab of the base.
+- `install` places artifacts into the guest image: OEM originals, patched files, components and pinned `files/` entries, each with a target path and mode. A file with `merge` set to `lines` keeps the file of the Android base and adds each line of its source that the file lacks, such as one mount rule in the fstab of the base. Every component that `components` declares must be reached from `install`, directly, through the input or `uses` of a patch, or through the definition of another reached component; otherwise preparation stops with `PREPARATION_COMPONENT_UNUSED` instead of building a machine without it.
 - `configure` sets boot properties, Android settings, the home activity and the services that start with the guest.
 - `verify` lists the services, activities and home priorities that a verification boot must observe before `runtime.json` is written.
 

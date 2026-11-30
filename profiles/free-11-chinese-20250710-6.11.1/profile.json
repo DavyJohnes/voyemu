@@ -918,6 +918,12 @@
       "mode": "0644"
     },
     {
+      "artifact": "component:view-observation",
+      "type": "file",
+      "target": "/system/framework/framework.jar",
+      "mode": "0644"
+    },
+    {
       "artifact": "patched:QGAPI",
       "type": "file",
       "target": "/system/framework/QGAPI.jar",
