@@ -25,6 +25,36 @@ public final class WindowTypeMetadataTest {
             throw new AssertionError();
         }
 
+        String[][] stock = {
+            {"BASE_APPLICATION", "1"},
+            {"APPLICATION_STARTING", "3"},
+            {"APPLICATION_ATTACHED_DIALOG", "1003"},
+            {"TOAST", "2005"},
+            {"SYSTEM_ALERT", "2003"},
+            {"INPUT_METHOD", "2011"},
+            {"INPUT_METHOD_DIALOG", "2012"},
+            {"KEYGUARD_DIALOG", "2009"},
+            {"APPLICATION_OVERLAY", "2038"},
+            {"NOTIFICATION_SHADE", "2040"},
+            {"STATUS_BAR_ADDITIONAL", "2041"}
+        };
+
+        for (String[] type : stock) {
+            Integer value = Integer.valueOf(type[1]);
+
+            if (!value.equals(
+                            WindowTypeMetadata.parse(
+                                    " mAttrs={(0,0)(fillxfill) ty=" + type[0] + " fmt=OPAQUE"))
+                    || !type[0].equals(WindowTypeMetadata.name(value))) {
+                throw new AssertionError("stock WM type " + type[0]);
+            }
+        }
+
+        if (WindowTypeMetadata.name(Integer.valueOf(2106)) != null
+                || WindowTypeMetadata.name(null) != null) {
+            throw new AssertionError("vendor WM type named");
+        }
+
         for (String invalid :
                 new String[] {
                     "type=2106",
@@ -38,13 +68,17 @@ public final class WindowTypeMetadataTest {
                     "ty=NAVIGATION_BAR_PANEL1",
                     "ty=WALLPAPER_FAKE",
                     "ty=WALLPAPER1",
-                    "ty=2013FAKE"
+                    "ty=2013FAKE",
+                    "ty=TOAST_FAKE",
+                    "ty=UNKNOWN_TYPE",
+                    "ty=Toast"
                 }) {
             if (WindowTypeMetadata.parse(invalid) != null) {
                 throw new AssertionError("invented WM type");
             }
         }
 
-        System.out.println("WM numeric vendor type and unknown metadata tests passed");
+        System.out.println(
+                "WM numeric vendor type, stock symbol table and unknown metadata tests passed");
     }
 }

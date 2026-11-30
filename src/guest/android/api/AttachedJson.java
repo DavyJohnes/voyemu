@@ -24,6 +24,11 @@ final class AttachedJson {
                 .put("layer", JSONObject.NULL)
                 .put("bounds", window.frame == null ? JSONObject.NULL : new JSONArray(window.frame))
                 .put("type", window.type == null ? JSONObject.NULL : window.type)
+                .put(
+                        "type_name",
+                        WindowTypeMetadata.name(window.type) == null
+                                ? JSONObject.NULL
+                                : WindowTypeMetadata.name(window.type))
                 .put("wm_order", window.order == null ? JSONObject.NULL : window.order)
                 .put("wm_order_verified", window.order != null)
                 .put("touchable", window.touchable == null ? JSONObject.NULL : window.touchable)
