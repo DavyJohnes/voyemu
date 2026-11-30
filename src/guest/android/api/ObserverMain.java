@@ -29,7 +29,9 @@ import java.util.UUID;
  * code endpoint.
  */
 public final class ObserverMain {
-    private static final int MAX_NODES = 12000, MAX_BYTES = 6 * 1024 * 1024;
+    private static final int MAX_NODES = 12000, MAX_WINDOWS = 64, MAX_BYTES = 6 * 1024 * 1024;
+    // Room for the window and screen fields that cutting nodes adds to the response.
+    private static final int OUTPUT_SLACK = 64 * 1024;
     private static final ThreadLocal<Long> DEADLINES = new ThreadLocal<>();
     private static final java.util.concurrent.atomic.AtomicLong DISPLAY_GENERATION =
             new java.util.concurrent.atomic.AtomicLong();
@@ -559,11 +561,19 @@ public final class ObserverMain {
         boolean selectionComplete = true;
         int matchedCount;
         String dump;
+        String partialReason;
 
         SurfaceRead(int slot, android.view.Display display, android.graphics.Point size) {
             this.slot = slot;
             this.display = display;
             this.size = size;
+        }
+
+        /** Records the first limit that cut this screen. */
+        void partial(String reason) {
+            if (partialReason == null) {
+                partialReason = reason;
+            }
         }
 
         String displayEpoch(long displayBefore) {
@@ -601,46 +611,7 @@ public final class ObserverMain {
                 unavailable = new JSONArray(),
                 failures = new JSONArray();
         SurfaceRead read = new SurfaceRead(slot, display, size);
-        int inventoryOrdinal = 0, surfaceOrdinal = 0;
-
-        for (ViewServer.Window window : scope.windows.values()) {
-            check(true, "deadline");
-            int inventoryIndex = inventoryOrdinal++;
-
-            if (window.display == null) {
-                unavailable.put(window.hash);
-                continue;
-            }
-
-            if (window.display != display.getDisplayId()) {
-                continue;
-            }
-
-            JSONObject w = AttachedJson.window(window);
-            outputWindows.put(w);
-            final int ordinal = scope.parallel ? inventoryIndex : surfaceOrdinal++;
-            GuestPhase.markWindow(
-                    SystemClock.uptimeMillis(),
-                    ordinal,
-                    window.hash,
-                    window.display,
-                    window.type,
-                    window.ownerUid);
-            long windowReadStarted = SystemClock.uptimeMillis();
-            read.dump = null;
-
-            try {
-                readAttachedWindow(scope, read, window, w, ordinal);
-            } catch (Exception error) {
-                // checkstyle-allow IllegalCatch: any failed window read becomes a recorded failure
-                // An expired deadline ends the whole read instead of failing each later window.
-                check(true, "deadline");
-
-                unavailable.put(window.hash);
-                failures.put(windowReadFailure(error, window, windowReadStarted, read.dump));
-            }
-        }
-
+        readWindows(scope, read, outputWindows, unavailable, failures);
         JSONObject surface =
                 attachedSurfaceResult(scope, read, metrics, failures, unavailable.length())
                         .put("windows", outputWindows)
@@ -667,6 +638,82 @@ public final class ObserverMain {
         return surface;
     }
 
+    // Reads the topmost windows of the screen display until the node limit and records the rest.
+    private static void readWindows(
+            AttachedScope scope,
+            SurfaceRead read,
+            JSONArray outputWindows,
+            JSONArray unavailable,
+            JSONArray failures)
+            throws Exception {
+        int inventoryOrdinal = 0, surfaceOrdinal = 0;
+        int display = read.display.getDisplayId();
+        java.util.List<ViewServer.Window> own = new java.util.ArrayList<>();
+
+        for (ViewServer.Window window : scope.windows.values()) {
+            if (window.display != null && window.display == display) {
+                own.add(window);
+            }
+        }
+
+        // Only the windows of this display count, and the topmost ones are read.
+        java.util.Set<String> kept = WindowStack.topmost(own, MAX_WINDOWS);
+
+        for (ViewServer.Window window : scope.windows.values()) {
+            check(true, "deadline");
+            int inventoryIndex = inventoryOrdinal++;
+
+            if (window.display == null) {
+                unavailable.put(window.hash);
+                continue;
+            }
+
+            if (window.display != display) {
+                continue;
+            }
+
+            if (!kept.contains(window.hash)) {
+                unavailable.put(window.hash);
+                read.partial("window_limit");
+                continue;
+            }
+
+            JSONObject w = AttachedJson.window(window);
+            outputWindows.put(w);
+
+            if (read.elements.length() >= MAX_NODES) {
+                w.put("read_complete", false)
+                        .put("node_count", 0)
+                        .put("partial_reason", "node_limit");
+                unavailable.put(window.hash);
+                read.partial("node_limit");
+                continue;
+            }
+
+            final int ordinal = scope.parallel ? inventoryIndex : surfaceOrdinal++;
+            GuestPhase.markWindow(
+                    SystemClock.uptimeMillis(),
+                    ordinal,
+                    window.hash,
+                    window.display,
+                    window.type,
+                    window.ownerUid);
+            long windowReadStarted = SystemClock.uptimeMillis();
+            read.dump = null;
+
+            try {
+                readAttachedWindow(scope, read, window, w, ordinal);
+            } catch (Exception error) {
+                // checkstyle-allow IllegalCatch: any failed window read becomes a recorded failure
+                // An expired deadline ends the whole read instead of failing each later window.
+                check(true, "deadline");
+
+                unavailable.put(window.hash);
+                failures.put(windowReadFailure(error, window, windowReadStarted, read.dump));
+            }
+        }
+    }
+
     private static JSONObject attachedSurfaceResult(
             AttachedScope scope,
             SurfaceRead read,
@@ -674,10 +721,18 @@ public final class ObserverMain {
             JSONArray failures,
             int unavailable)
             throws Exception {
-        boolean complete = unavailable == 0 && read.metadataComplete && read.selectionComplete;
+        boolean complete =
+                unavailable == 0
+                        && read.metadataComplete
+                        && read.selectionComplete
+                        && read.partialReason == null;
+        JSONObject surface = new JSONObject();
 
-        return new JSONObject()
-                .put("surface", Surfaces.surface(read.slot))
+        if (read.partialReason != null) {
+            surface.put("partial_reason", read.partialReason);
+        }
+
+        return surface.put("surface", Surfaces.surface(read.slot))
                 .put("screen", Surfaces.SCREENS[read.slot])
                 .put("sdk_display_id", read.slot)
                 .put("display_id", read.display.getDisplayId())
@@ -725,26 +780,28 @@ public final class ObserverMain {
         }
 
         GuestPhase.mark(GuestPhase.Phase.DUMP_BEGIN, SystemClock.uptimeMillis(), ordinal);
-        read.dump = VIEW_SERVER.dump(window, DEADLINES.get(), scope.parallel);
+        ViewServer.Reply reply = VIEW_SERVER.dump(window, DEADLINES.get(), scope.parallel);
+        read.dump = reply.text;
         GuestPhase.mark(GuestPhase.Phase.DUMP_END, SystemClock.uptimeMillis(), ordinal);
-        java.util.List<ViewDump.Node> parsed = ViewDump.parse(read.dump);
+        // A window over the dump limit keeps the nodes before the cut.
+        java.util.List<ViewDump.Node> parsed =
+                reply.truncated ? ViewDump.prefix(read.dump) : ViewDump.parse(read.dump);
         check(true, "deadline");
-        java.util.Map<String, int[]> screenBounds = ViewProperties.bounds(parsed);
-        boolean windowMetadataComplete = !parsed.isEmpty();
+        check(!parsed.isEmpty() || !reply.truncated, "dump_limit");
+        int count = addNodes(scope, read, window, parsed);
+        String cut = reply.truncated ? "dump_limit" : count < parsed.size() ? "node_limit" : null;
+        boolean windowMetadataComplete = !parsed.isEmpty() && cut == null;
 
         for (ViewDump.Node node : parsed) {
-            check(read.elements.length() < MAX_NODES, "node_limit");
-
-            if (!BridgeMetadata.privacyKnown(node)) {
-                read.metadataComplete = false;
-                windowMetadataComplete = false;
-            }
-
-            int[] screen = window.transformed ? null : screenBounds.get(node.identity);
-            read.elements.put(attachedNode(scope.selector, read, window, node, screen));
+            windowMetadataComplete &= BridgeMetadata.privacyKnown(node);
         }
 
-        w.put("read_complete", windowMetadataComplete).put("node_count", parsed.size());
+        w.put("read_complete", windowMetadataComplete).put("node_count", count);
+
+        if (cut != null) {
+            w.put("partial_reason", cut);
+            read.partial(cut);
+        }
 
         if (!parsed.isEmpty()) {
             w.put("root_id", window.hash + ":" + parsed.get(0).identity);
@@ -756,6 +813,34 @@ public final class ObserverMain {
                 && OwnedWindowProof.process(window, scope.processesBefore)) {
             w.put("verified_binding", verifiedBinding(scope, read, window, parsed));
         }
+    }
+
+    // Adds the window nodes up to the node limit of the screen and returns how many it added.
+    private static int addNodes(
+            AttachedScope scope,
+            SurfaceRead read,
+            ViewServer.Window window,
+            java.util.List<ViewDump.Node> parsed)
+            throws Exception {
+        java.util.Map<String, int[]> screenBounds = ViewProperties.bounds(parsed);
+        int count = 0;
+
+        for (ViewDump.Node node : parsed) {
+            if (read.elements.length() >= MAX_NODES) {
+                break;
+            }
+
+            ++count;
+
+            if (!BridgeMetadata.privacyKnown(node)) {
+                read.metadataComplete = false;
+            }
+
+            int[] screen = window.transformed ? null : screenBounds.get(node.identity);
+            read.elements.put(attachedNode(scope.selector, read, window, node, screen));
+        }
+
+        return count;
     }
 
     private static JSONObject verifiedBinding(
@@ -1133,11 +1218,7 @@ public final class ObserverMain {
                                 .put("failure", new JSONObject(FailureMetadata.fields(error)));
             }
 
-            byte[] bytes = response.toString().getBytes(StandardCharsets.UTF_8);
-
-            if (bytes.length > MAX_BYTES) {
-                throw new IllegalStateException("output_limit");
-            }
+            byte[] bytes = bounded(response);
 
             phase(GuestPhase.Phase.RESPONSE_WRITE_BEGIN);
             owned.getOutputStream().write(bytes);
@@ -1155,6 +1236,108 @@ public final class ObserverMain {
         } finally {
             GuestPhase.end();
             DEADLINES.remove();
+        }
+    }
+
+    /**
+     * The response bytes within MAX_BYTES: the screens of an observation lose trailing nodes until
+     * it fits, and a response that still does not fit becomes an output_limit error, never a
+     * connection closed without a reply.
+     */
+    private static byte[] bounded(JSONObject response) throws Exception {
+        byte[] bytes = response.toString().getBytes(StandardCharsets.UTF_8);
+
+        if (bytes.length <= MAX_BYTES) {
+            return bytes;
+        }
+
+        JSONObject observation =
+                response.has("surfaces") ? response : response.optJSONObject("baseline");
+
+        if (observation != null && observation.has("surfaces")) {
+            fit(observation, bytes.length);
+            bytes = response.toString().getBytes(StandardCharsets.UTF_8);
+
+            if (bytes.length <= MAX_BYTES) {
+                return bytes;
+            }
+        }
+
+        return new JSONObject()
+                .put("schema", 1)
+                .put("ok", false)
+                .put("reason", "output_limit")
+                .toString()
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
+    // Drops the trailing nodes of the screens with the most node bytes until the response fits.
+    private static void fit(JSONObject observation, long total) throws Exception {
+        JSONArray surfaces = observation.getJSONArray("surfaces");
+        int[][] sizes = new int[surfaces.length()][];
+        long nodeBytes = 0;
+
+        for (int i = 0; i < surfaces.length(); ++i) {
+            JSONArray nodes = surfaces.getJSONObject(i).optJSONArray("nodes");
+            sizes[i] = new int[nodes == null ? 0 : nodes.length()];
+
+            for (int j = 0; j < sizes[i].length; ++j) {
+                sizes[i][j] = nodes.get(j).toString().getBytes(StandardCharsets.UTF_8).length;
+                nodeBytes += sizes[i][j] + 1L;
+            }
+        }
+
+        int[] keep = OutputBudget.keep(total - nodeBytes, sizes, MAX_BYTES - OUTPUT_SLACK);
+
+        if (keep == null) {
+            return;
+        }
+
+        for (int i = 0; i < keep.length; ++i) {
+            if (keep[i] < sizes[i].length) {
+                cut(surfaces.getJSONObject(i), keep[i]);
+            }
+        }
+    }
+
+    // Keeps the leading nodes of a screen and marks the windows that lost nodes.
+    private static void cut(JSONObject surface, int keep) throws Exception {
+        JSONArray nodes = surface.getJSONArray("nodes"), kept = new JSONArray();
+        java.util.Map<String, Integer> counts = new java.util.HashMap<>();
+        int matched = 0;
+
+        for (int j = 0; j < keep; ++j) {
+            JSONObject node = nodes.getJSONObject(j);
+            kept.put(node);
+            counts.merge(node.optString("window_id"), 1, Integer::sum);
+
+            if (node.optBoolean("matched")) {
+                ++matched;
+            }
+        }
+
+        JSONArray windows = surface.getJSONArray("windows");
+
+        for (int j = 0; j < windows.length(); ++j) {
+            JSONObject window = windows.getJSONObject(j);
+            int after = counts.getOrDefault(window.optString("id"), 0);
+
+            if (after < window.optInt("node_count", 0)) {
+                window.put("node_count", after)
+                        .put("read_complete", false)
+                        .put("partial_reason", "output_limit");
+                window.remove("verified_binding");
+            }
+        }
+
+        surface.put("nodes", kept).put("complete", false).put("status", "partial");
+
+        if (!surface.has("partial_reason")) {
+            surface.put("partial_reason", "output_limit");
+        }
+
+        if (surface.has("matched_count")) {
+            surface.put("matched_count", matched);
         }
     }
 

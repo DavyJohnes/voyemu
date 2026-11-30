@@ -16,6 +16,13 @@ import java.util.Map;
 /** Only fixed read commands; no public port, shell, or arbitrary Binder endpoint. */
 final class ViewServer implements AutoCloseable {
     private static final String OWNER = "/data/local/tmp/voyemu-ui-viewserver.owner";
+
+    /** The largest window dump read; a larger dump keeps its leading complete lines. */
+    static final int DUMP_LIMIT = 3 * 1024 * 1024;
+
+    /** The most windows that one LIST may name across all displays. */
+    static final int LIST_LIMIT = 1024;
+
     private volatile Object manager;
     private volatile int port;
     private volatile Socket updates;
@@ -24,6 +31,17 @@ final class ViewServer implements AutoCloseable {
 
     void onInvalidation(java.util.function.Consumer<String> listener) {
         this.listener = listener;
+    }
+
+    /** A reply, or for a window dump over the limit its leading lines up to the last line break. */
+    static final class Reply {
+        final String text;
+        final boolean truncated;
+
+        Reply(String text, boolean truncated) {
+            this.text = text;
+            this.truncated = truncated;
+        }
     }
 
     static final class Window {
@@ -254,7 +272,7 @@ final class ViewServer implements AutoCloseable {
 
     // A literal IPv4 loopback address needs no name resolution.
     @SuppressWarnings("AddressSelection")
-    private String command(String command, long deadline, boolean interruptible) throws Exception {
+    private Reply command(String command, long deadline, boolean interruptible) throws Exception {
         int ownedPort = start();
         int timeout =
                 (int) Math.max(1, Math.min(5000, deadline - android.os.SystemClock.uptimeMillis()));
@@ -283,8 +301,15 @@ final class ViewServer implements AutoCloseable {
                     break;
                 }
 
-                if (bytes.size() + count > 3 * 1024 * 1024) {
-                    throw new IllegalStateException("dump_limit");
+                if (bytes.size() + count > DUMP_LIMIT) {
+                    if (!command.startsWith("DUMP ")) {
+                        throw new IllegalStateException("dump_limit");
+                    }
+
+                    // Keep the leading lines of an oversized window instead of losing it whole.
+                    bytes.write(buffer, 0, DUMP_LIMIT - bytes.size());
+
+                    return new Reply(decode(bytes.toByteArray(), lastLineEnd(bytes)), true);
                 }
 
                 bytes.write(buffer, 0, count);
@@ -305,18 +330,13 @@ final class ViewServer implements AutoCloseable {
                         String complete = ViewDump.complete(bytes.toByteArray());
 
                         if (complete != null) {
-                            return complete;
+                            return new Reply(complete, false);
                         }
                     }
                 }
             }
 
-            return StandardCharsets.UTF_8
-                    .newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(bytes.toByteArray()))
-                    .toString();
+            return new Reply(decode(bytes.toByteArray(), bytes.size()), false);
         }
     }
 
@@ -340,6 +360,27 @@ final class ViewServer implements AutoCloseable {
 
             throw timeout;
         }
+    }
+
+    private static String decode(byte[] bytes, int length) throws Exception {
+        return StandardCharsets.UTF_8
+                .newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes, 0, length))
+                .toString();
+    }
+
+    // A line break byte never occurs inside a UTF-8 sequence, so the cut decodes.
+    private static int lastLineEnd(ByteArrayOutputStream bytes) {
+        byte[] data = bytes.toByteArray();
+        int end = data.length;
+
+        while (end > 0 && data[end - 1] != 10) {
+            --end;
+        }
+
+        return end;
     }
 
     private static int readInterruptibly(
@@ -371,7 +412,7 @@ final class ViewServer implements AutoCloseable {
     @SuppressWarnings("StringSplitter")
     Map<String, Window> list(long deadline) throws Exception {
         GuestPhase.mark(GuestPhase.Phase.LIST_BEGIN, android.os.SystemClock.uptimeMillis(), -1);
-        String text = command("LIST", deadline, false);
+        String text = command("LIST", deadline, false).text;
         Map<String, Window> result = new LinkedHashMap<>();
         String[] lines = text.split("\\r?\\n");
         boolean done = false;
@@ -382,7 +423,8 @@ final class ViewServer implements AutoCloseable {
                 continue;
             }
 
-            if (done || result.size() >= 64) {
+            // Each screen reads at most its own topmost windows; this bound only limits memory.
+            if (done || result.size() >= LIST_LIMIT) {
                 throw new IllegalStateException("window_limit");
             }
 
@@ -408,7 +450,7 @@ final class ViewServer implements AutoCloseable {
         return result;
     }
 
-    String dump(Window window, long deadline, boolean interruptible) throws Exception {
+    Reply dump(Window window, long deadline, boolean interruptible) throws Exception {
         if (!window.hash.matches("[a-f0-9]{1,8}")) {
             throw new IllegalStateException("window_identity");
         }

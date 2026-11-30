@@ -108,6 +108,36 @@ final class ViewDump {
         return nodes;
     }
 
+    /**
+     * The leading complete nodes of a dump that was cut at the dump limit: parsing stops at the
+     * first node whose line does not end before the cut, and every kept node follows its ancestors.
+     */
+    static List<Node> prefix(String dump) {
+        List<Node> nodes = new ArrayList<>();
+        List<String> parents = new ArrayList<>();
+        java.util.HashSet<String> identities = new java.util.HashSet<>();
+        int offset = 0;
+
+        while (offset < dump.length() && !dump.startsWith("DONE.", offset)) {
+            int next;
+
+            try {
+                next = node(dump, offset, nodes, parents, identities);
+            } catch (IllegalArgumentException cut) {
+                break;
+            }
+
+            if (dump.charAt(next - 1) != '\n' && dump.charAt(next - 1) != '\r') {
+                nodes.remove(nodes.size() - 1);
+                break;
+            }
+
+            offset = next;
+        }
+
+        return nodes;
+    }
+
     /** Reads the node line at offset and returns the offset after its line breaks. */
     private static int node(
             String dump,
