@@ -1348,49 +1348,174 @@ void configure_boot_properties(Candidate &c, const Json &profile,
 }
 
 namespace {
-void chmod_wallpaper(Candidate &c, const char *file, const Candidate::AdbdSnapshot &adbd) {
-    // The guest checks the serving process on the same shell channel as chmod.
-    const auto script = std::string(Candidate::adbd_lifetime_function) +
-                        "wallpaper_identity() {\n"
-                        "    if [ \"$(cat /proc/sys/kernel/random/boot_id)\" != " +
-                        android_shell_quote(adbd.boot) +
-                        " ] || [ \"$(id -u)\" != 0 ] || [ \"$(adbd_lifetime)\" != "
-                        "\"$(printf '%s\\n%s' " +
-                        android_shell_quote(adbd.pid) + " " + android_shell_quote(adbd.start) +
-                        ")\" ]; then\n"
-                        "        echo 'wallpaper guest identity differs' >&2\n"
-                        "        exit 79\n"
-                        "    fi\n"
-                        "}\n"
-                        "wallpaper_identity\n" +
-                        shell_line({"chmod", "0600", file}) + "\nwallpaper_identity\n";
+// The exit codes of the wallpaper script for a definite guest failure; every other failure of a
+// wallpaper command leaves its guest effect unknown.
+constexpr int wallpaper_identity_exit = 79, wallpaper_failure_exit = 80;
+constexpr std::string_view wallpaper_applied = "VOYEMU_WALLPAPER_APPLIED";
+constexpr int wallpaper_attempts = 3;
+
+// Places both wallpaper files from their pushed copies. Every step overwrites or sets an absolute
+// state, so the script repeats safely; it runs only on the same boot, as root and on the guest of
+// this candidate, and checks the bytes of the pushed and the placed files.
+std::string wallpaper_script(const std::string &boot, const std::string &token,
+                             const std::string &image_sha256, const std::string &info_sha256) {
+    return "identity() {\n"
+           "    if [ \"$(cat /proc/sys/kernel/random/boot_id)\" != " +
+           android_shell_quote(boot) +
+           " ] || [ \"$(id -u)\" != 0 ] || [ \"$(getprop qemu.voyemu.token)\" != " +
+           android_shell_quote(token) +
+           " ]; then\n"
+           "        echo 'wallpaper guest identity differs' >&2\n"
+           "        exit " +
+           std::to_string(wallpaper_identity_exit) +
+           "\n"
+           "    fi\n"
+           "}\n"
+           "fail() {\n"
+           "    echo \"wallpaper $1 failed for $2\" >&2\n"
+           "    exit " +
+           std::to_string(wallpaper_failure_exit) +
+           "\n"
+           "}\n"
+           "digest() {\n"
+           "    s=$(sha256sum \"$1\") || return 1\n"
+           "    printf '%s' \"${s%% *}\"\n"
+           "}\n"
+           "place() {\n"
+           "    [ \"$(digest \"$1\")\" = \"$3\" ] || fail push \"$1\"\n"
+           "    cp \"$1\" \"$2\" || fail cp \"$2\"\n"
+           "    [ \"$(digest \"$2\")\" = \"$3\" ] || fail copy \"$2\"\n"
+           "    chown system:system \"$2\" || fail chown \"$2\"\n"
+           "    chmod 0600 \"$2\" || fail chmod \"$2\"\n"
+           "    restorecon \"$2\" || fail restorecon \"$2\"\n"
+           "}\n"
+           "identity\n"
+           "mkdir -p /data/system/users/0 || fail mkdir /data/system/users/0\n"
+           "place /data/local/tmp/voyemu-wallpaper /data/system/users/0/wallpaper " +
+           image_sha256 +
+           "\n"
+           "place /data/local/tmp/voyemu-wallpaper-info.xml /data/system/users/0/wallpaper_info.xml " +
+           info_sha256 +
+           "\n"
+           "identity\n"
+           "echo " +
+           std::string(wallpaper_applied) + "\n";
+}
+
+// Waits until the transport serves the rooted adbd of this candidate again, after adbd restarted
+// or the connection dropped; root_adbd_snapshot verifies the console, the guest nonce and root.
+Candidate::AdbdSnapshot wallpaper_reconnect(Candidate &c, const std::string &failure) {
+    constexpr int reconnect_ms = 60000;
+    const auto end = Clock::now() + std::chrono::milliseconds(c.remaining(reconnect_ms));
+    std::string last = failure;
+
+    for (;;) {
+        c.remaining(reconnect_ms);
+        need(c.process.alive(), "owned emulator exited while applying the wallpaper");
+
+        try {
+            return c.root_adbd_snapshot();
+        } catch (const VoyemuError &error) {
+            last = error.what();
+        }
+
+        if (Clock::now() >= end) {
+            throw VoyemuError(
+                    "MACHINE_PREPARATION",
+                    "ADB transport lost while applying the wallpaper and did not return: " +
+                            last.substr(0, 4096));
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+}
+
+// Applies the black wallpaper of the primary screen. A failure of the transport, which an adbd
+// restart causes, repeats the whole step on the same boot after rooted ADB returns; a definite
+// guest failure, another boot or a lost owner ends it.
+void apply_wallpaper(Candidate &c, const std::filesystem::path &image,
+                     const std::filesystem::path &info) {
+    const auto image_sha256 = sha256_file(image), info_sha256 = sha256_file(info);
+    auto adbd = c.root_adbd_snapshot();
+    const auto boot = adbd.boot;
     const auto owner = [&] {
         need(c.process.alive() && c.process.owns_tcp_listener(c.port) &&
                      c.process.owns_tcp_listener(c.port + 1) && c.adb_server.alive() &&
                      c.adb_server.owns_tcp_listener(c.adb_binding.server),
-             "owned emulator or private ADB changed during wallpaper chmod");
+             "owned emulator or private ADB changed while applying the wallpaper");
     };
-    const auto run = [&] {
-        c.identity();
+    const auto run = [&](std::vector<std::string> args, int timeout) {
         owner();
-        auto args = android_owned_adb_prefix(c.adb_binding, true);
-        args.insert(args.end(), {"-s", c.adb_binding.serial(), "shell", script});
-        auto result = c.host(c.adb, std::move(args), 10000, nullptr, {}, false);
+
+        // An identity probe that fails while adbd restarts is a transport failure as well; the
+        // reconnection verifies the console, the nonce and the boot again before any repeat.
+        try {
+            c.identity();
+        } catch (const VoyemuError &error) {
+            owner();
+            c.remaining(1);
+
+            return ProcessResult{-1, error.what()};
+        }
+
+        owner();
+        auto routed = android_owned_adb_prefix(c.adb_binding, true);
+        routed.insert(routed.end(), {"-s", c.adb_binding.serial()});
+        routed.insert(routed.end(), args.begin(), args.end());
+        auto result = c.host(c.adb, std::move(routed), timeout, nullptr, {}, false);
         owner();
 
         return result;
     };
-    auto result = run();
-    const auto output = trim(result.output);
+    const auto script = wallpaper_script(boot, c.token, image_sha256, info_sha256);
+    std::string failure;
 
-    if (!result.timed_out && result.exit_code == 1 &&
-        (output == "adb: device offline" || output == "error: device offline")) {
-        result = run();
+    for (int attempt = 1;; ++attempt) {
+        logging::write(logging::Level::debug, "prepare", "wallpaper attempt",
+                       {{"attempt", attempt}, {"adbd_pid", adbd.pid}, {"boot_id", boot}});
+        failure.clear();
+
+        for (const auto &[source, target] :
+             {std::pair{image.string(), "/data/local/tmp/voyemu-wallpaper"},
+              std::pair{info.string(), "/data/local/tmp/voyemu-wallpaper-info.xml"}}) {
+            const auto pushed = run({"push", source, target}, 60000);
+
+            if (pushed.timed_out || pushed.exit_code != 0) {
+                failure = "push " + std::string(target) + ": " + trim(pushed.output);
+                break;
+            }
+        }
+
+        if (failure.empty()) {
+            const auto result = run({"shell", script}, 60000);
+            const auto output = trim(result.output);
+
+            need(result.timed_out || (result.exit_code != wallpaper_identity_exit &&
+                                      result.exit_code != wallpaper_failure_exit),
+                 "wallpaper failed in the guest: " + output.substr(0, 4096));
+
+            if (!result.timed_out && result.exit_code == 0 && output == wallpaper_applied) {
+                c.events.push_back({{"phase", "wallpaper"}, {"attempts", attempt}});
+
+                return;
+            }
+
+            failure = "shell: " + (result.timed_out ? std::string("timed out") : output);
+        }
+
+        logging::write(logging::Level::debug, "prepare", "wallpaper ADB transport lost",
+                       {{"attempt", attempt}, {"failure", failure.substr(0, 1024)}});
+
+        if (attempt == wallpaper_attempts) {
+            throw VoyemuError("MACHINE_PREPARATION",
+                              "ADB transport lost while applying the wallpaper " +
+                                      std::to_string(attempt) +
+                                      " times: " + failure.substr(0, 4096));
+        }
+
+        adbd = wallpaper_reconnect(c, failure);
+        need(adbd.boot == boot, "Android guest rebooted while applying the wallpaper");
     }
-
-    need(!result.timed_out, std::string("wallpaper chmod timed out for ") + file);
-    need(result.exit_code == 0, std::string("wallpaper chmod failed for ") + file + ": " +
-                                        trim(result.output).substr(0, 4096));
 }
 } // namespace
 
@@ -1398,7 +1523,6 @@ void configure(Candidate &c, const Json &profile, std::vector<Installed> &instal
     const auto config = profile.value("configure", Json::object());
 
     configure_boot_properties(c, profile, installed);
-    const auto wallpaper_adbd = c.root_adbd_snapshot();
     const auto primary = profile_screens(profile.at("displays")).at(0);
     const auto width = primary.width, height = primary.height;
     const auto wallpaper = c.stage / "wallpaper.png", info = c.stage / "wallpaper_info.xml";
@@ -1408,19 +1532,7 @@ void configure(Candidate &c, const Json &profile, std::vector<Installed> &instal
                         "\" cropLeft=\"0\" cropTop=\"0\" cropRight=\"" + std::to_string(width) +
                         "\" cropBottom=\"" + std::to_string(height) +
                         "\" name=\"\" backup=\"true\" />\n");
-    c.adbd({"push", wallpaper.string(), "/data/local/tmp/voyemu-wallpaper"});
-    c.adbd({"push", info.string(), "/data/local/tmp/voyemu-wallpaper-info.xml"});
-    c.shell({"mkdir", "-p", "/data/system/users/0"});
-    c.shell({"cp", "/data/local/tmp/voyemu-wallpaper", "/data/system/users/0/wallpaper"});
-    c.shell({"cp", "/data/local/tmp/voyemu-wallpaper-info.xml",
-             "/data/system/users/0/wallpaper_info.xml"});
-
-    for (const auto &file :
-         {"/data/system/users/0/wallpaper", "/data/system/users/0/wallpaper_info.xml"}) {
-        c.shell({"chown", "system:system", file});
-        chmod_wallpaper(c, file, wallpaper_adbd);
-        c.shell({"restorecon", file});
-    }
+    apply_wallpaper(c, wallpaper, info);
 
     const auto settings = config.value("settings", Json::object());
 
