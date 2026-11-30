@@ -39,7 +39,7 @@ The `x86` target needs hardware acceleration and prepares the x86_64 base on its
 
 The firmware fingerprint is `qti/msmnile_gvmq/msmnile_gvmq:11/RQ3A.211001.001/47:user`, security patch 2022-10-05. The snapshot carries no rescue partition, so the OEM theme and the Dueros navigation application of the Chinese profiles are not part of this profile.
 
-The machine has no cluster, so `start` runs only the multimedia, see [launch and sessions](../how/launch.md). The cluster can be added once the QNX images are captured from a vehicle with `voyemu fetch free-11-russian-20260318-rc1 --source=adb --serial SERIAL` and their pins are contributed, see [contributing](../../CONTRIBUTING.md).
+The machine has no cluster, so `start` runs only the multimedia, see [launch and sessions](../how/launch.md). The cluster can be added once the QNX images are captured from a vehicle and their pins are contributed, see [contributing](../../CONTRIBUTING.md). `capture.json` declares the qconn service of the cluster at `172.16.100.22:8000`, as on the other Free cars on the 8155 board, and the images `hyp_la.img`, `ifs2_la.img` and `system_la.img` from `/dev/disk/hyp_a`, `/dev/disk/ifs2_a` and `/dev/disk/system_a`. `voyemu fetch free-11-russian-20260318-rc1 --source=adb --serial SERIAL` reads them together with the Android originals, see [profiles and machines](../how/profiles-machines.md); until the cluster is contributed, the profile keeps building without it. The capture has not yet been run on an RC1 car.
 
 The Camera tile opens the ordinary camera with a virtual camera; as in the vehicle, the application list has no DVR tile, see [camera and DVR](../how/camera.md).
 

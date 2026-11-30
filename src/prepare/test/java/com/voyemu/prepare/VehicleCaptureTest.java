@@ -85,6 +85,112 @@ public final class VehicleCaptureTest {
         check(captures > 0, "no source manifest declares a cluster capture");
     }
 
+    /**
+     * Captures the cluster of a ready profile without one through a fake adb whose nc speaks the
+     * read-only qconn file service, and checks the draft that fetch keeps without a cluster.
+     */
+    static void clusterCapture(Path root, long reserve) throws Exception {
+        String profile = "fixture-ready";
+        Path directory = root.resolve("profiles/" + profile);
+
+        Files.createDirectories(directory);
+        var images = List.of("hyp", "ifs2", "system");
+        var declared = new java.util.ArrayList<Object>();
+
+        for (String image : images) {
+            declared.add(
+                    Map.of("file", image + "_la.img", "vehiclePath", "/dev/disk/" + image + "_a"));
+        }
+
+        var manifest = new LinkedHashMap<String, Object>(spec(profile));
+        manifest.put("qnx", Map.of("host", "172.16.100.22", "port", 8000, "images", declared));
+        Path capture = directory.resolve("capture.json"), draft = directory.resolve("profile.json");
+        Files.writeString(capture, Json.write(manifest));
+        Files.writeString(
+                draft,
+                Json.write(
+                        Map.of(
+                                "schema",
+                                1,
+                                "status",
+                                "ready",
+                                "original",
+                                Map.of(
+                                        "Fixture",
+                                        Map.of(
+                                                "file",
+                                                "app.apk",
+                                                "source",
+                                                Map.of("package", "com.fixture.app"),
+                                                "sha256",
+                                                "0".repeat(64))))));
+        Path adb = root.resolve("adb-qconn-fixture");
+        Files.writeString(
+                adb,
+                """
+                #!/bin/sh
+                case "$3 $4" in
+                'get-state '*) printf 'device\\n';;
+                'shell -T')
+                  printf 'QCONN\\r\\n'
+                  while IFS= read -r line; do
+                    case "$line" in
+                    'service file') printf 'OK\\r\\n<qconn-file> ';;
+                    o:*) path=${line#o:\\"}; path=${path%%\\"*}
+                      body=$(printf '%s' "${path#/dev/disk/}" | cut -c1-4)
+                      printf 'o:3:81a4:4:"%s"\\r\\n<qconn-file> ' "$path";;
+                    r:*) printf 'o:4:0:0\\r\\n%s<qconn-file> ' "$body";;
+                    c:*) printf 'o\\r\\n<qconn-file> ';;
+                    *) exit 1;;
+                    esac
+                  done;;
+                'shell pm') printf 'package:/system/app/fixture.apk\\n';;
+                'pull '*) printf 'acquired fixture bytes' > "$5";;
+                *) exit 1;;
+                esac
+                """);
+        Files.setPosixFilePermissions(adb, PosixFilePermissions.fromString("rwx------"));
+        var request =
+                Map.<String, Object>of(
+                        "schema",
+                        1,
+                        "root",
+                        root.toString(),
+                        "profile",
+                        profile,
+                        "serial",
+                        "fixture-car",
+                        "adb",
+                        adb.toString(),
+                        "adb_sha256",
+                        FilesSupport.hash(adb),
+                        "capture_sha256",
+                        FilesSupport.hash(capture),
+                        "draft_sha256",
+                        FilesSupport.hash(draft));
+        var result = VehicleCaptureMain.run(request, reserve);
+        check(
+                Json.list(result.get("missing_qnx_roles")).isEmpty(),
+                "declared cluster role missing");
+        var qnx = Json.object(Json.parse(Files.readString(directory.resolve("profile-qnx.json"))));
+        var originals = Json.obj(qnx, "originals");
+        check(
+                Json.str(qnx, "status").equals("incomplete")
+                        && !qnx.containsKey("hardware_adapter")
+                        && originals.size() == images.size(),
+                "cluster capture draft declares a buildable cluster");
+
+        for (String image : images) {
+            Path captured =
+                    root.resolve(".local/profiles/" + profile + "/qnx/" + image + "_la.img");
+            check(
+                    Files.readString(captured).equals((image + "_a").substring(0, 4))
+                            && Json.str(Json.obj(originals, image + "_la.img"), "sha256")
+                                    .equals(FilesSupport.hash(captured)),
+                    "captured cluster image or its pin differs from the vehicle partition");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         sourceManifests(Path.of(args[0]));
         var valid = spec("fixture-a11");
@@ -212,9 +318,11 @@ public final class VehicleCaptureTest {
             check(
                     !Files.exists(root.resolve(".local/profiles/fixture-a11.capture.lock")),
                     "capture lock leaked");
+            clusterCapture(root, reserve);
             System.out.println(
-                    "Capture guards, fake-adb acquisition, new SHA, unresolved recovery and"
-                            + " originals preservation passed; no device contacted");
+                    "Capture guards, fake-adb acquisition, new SHA, unresolved recovery,"
+                            + " qconn cluster draft and originals preservation passed; no device"
+                            + " contacted");
         } finally {
             FilesSupport.removeOwnedTree(root);
         }

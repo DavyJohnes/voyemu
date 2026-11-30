@@ -39,9 +39,9 @@ The records of each command, including those of the cold boot check, go to its [
 | `fetch PROFILE` | Verifies the inputs already retained for the profile |
 | `fetch PROFILE --source=FILE` | Imports a pinned firmware archive from a local path |
 | `fetch PROFILE --source=DIR` | Imports pinned files from an unpacked firmware update |
-| `fetch PROFILE --source=adb --serial SERIAL` | Reads the Android files declared in `original` of `profile.json` from a physical vehicle over authorized ADB; a profile with `status` `incomplete` reads them by `capture.json` |
+| `fetch PROFILE --source=adb --serial SERIAL` | Reads the Android files declared in `original` of `profile.json` from a physical vehicle over authorized ADB; a profile with `status` `incomplete`, or one whose `capture.json` declares a cluster that the profile does not declare yet, reads them and the cluster images by `capture.json` |
 
-The archive and the files are checked against the sizes and SHA-256 in the profile before anything is published. Each [profile page](../profiles/index.md) names its input route and OEM file names. The launcher imports an archive itself, and an import from a vehicle uses the pinned SDK `adb`; the capture of an incomplete profile runs on the Java tools that `deps` installs.
+The archive and the files are checked against the sizes and SHA-256 in the profile before anything is published. Each [profile page](../profiles/index.md) names its input route and OEM file names. The launcher imports an archive itself, and an import from a vehicle uses the pinned SDK `adb`; a capture by `capture.json` runs on the Java runtime and Java helper that `deps` installs from their release assets, so an installed release captures without a source checkout or JDK. The cluster images are read over qconn through `nc` of the Android system of the car.
 
 Pass the directory with the layout below and keep the exact names of its files and subdirectories. The path can be on a mounted filesystem, such as a readable SSHFS mount. Voyemu reads the recipe's exact members and verifies the size and SHA-256 of each before retaining any originals. Extra files are ignored and links in selected paths are rejected. With `--source=FILE`, Voyemu verifies the size and SHA-256 of the whole archive.
 
@@ -74,7 +74,7 @@ For native Android components built by CI, `build` downloads the pinned artifact
 
 The QNX host image keeps the OEM bytes of every unchanged 64 KiB block of its boot stream; Voyemu packs the changed blocks itself and, on Free 6.0.3, sizes them so that the startup accepts the stream. See [own LZO1X packer](../why/lzo-packer.md).
 
-`--cluster=on|off` and `--multimedia=on|off` select the subsystems; both are on by default, and a profile without `profile-qnx.json` builds only the multimedia. `--cluster=off --multimedia=on` prepares only the multimedia, and a cluster-only build is rejected before preparation. For profiles that support it, `--force` with an Android-only build of an existing stopped machine updates its Android system and keeps the writable disks and an existing cluster.
+`--cluster=on|off` and `--multimedia=on|off` select the subsystems; both are on by default, and a profile without `profile-qnx.json`, or with the draft of a capture that names neither a hardware adapter nor an owner update, builds only the multimedia. `--cluster=off --multimedia=on` prepares only the multimedia, and a cluster-only build is rejected before preparation. For profiles that support it, `--force` with an Android-only build of an existing stopped machine updates its Android system and keeps the writable disks and an existing cluster.
 
 Without `--force` `build` refuses an existing machine before any work and suggests starting it or deleting its directory; `--force` needs an existing machine. Preparation checks free space before each storage-heavy stage; tools, OEM inputs, intermediate files and writable disks need far more space than the firmware archive alone.
 

@@ -506,6 +506,65 @@ int main(int argc, char **argv) {
             throw std::runtime_error("native raw import installed Java/SDK");
         }
 
+        // A ready profile captures its cluster from a vehicle while it declares none; the draft
+        // that the capture writes keeps it without a cluster until an adapter is contributed.
+        const auto selection = root / "profiles/selection";
+        ensure_private_directory(selection);
+        const auto expect = [](bool value, const char *reason) {
+            if (!value) {
+                throw std::runtime_error(reason);
+            }
+        };
+        const Json android = Json::array({{{"name", "App"},
+                                           {"file", "app.apk"},
+                                           {"source", {{"package", "com.fixture.app"}}}}});
+        write_private_json(selection / "profile.json", {{"schema", 1}, {"status", "ready"}});
+        expect(!vehicle_capture_selected(selection), "profile without capture.json captured");
+        write_private_json(selection / "capture.json",
+                           {{"schema", 1}, {"profile", "selection"}, {"android", android}});
+        expect(!vehicle_capture_selected(selection),
+               "ready profile without a declared cluster capture captured");
+        write_private_json(selection / "capture.json",
+                           {{"schema", 1},
+                            {"profile", "selection"},
+                            {"android", android},
+                            {"qnx",
+                             {{"host", "172.16.100.22"},
+                              {"port", 8000},
+                              {"images", Json::array({{{"file", "hyp_la.img"},
+                                                       {"vehiclePath", "/dev/disk/hyp_a"}}})}}}});
+        expect(!profile_declares_cluster(selection) && vehicle_capture_selected(selection),
+               "ready profile without a cluster skipped its declared cluster capture");
+        write_private_json(
+                selection / "profile-qnx.json",
+                {{"schema", 1},
+                 {"status", "incomplete"},
+                 {"originals",
+                  {{"hyp_la.img", {{"file", "hyp_la.img"}, {"sha256", std::string(64, 'a')}}}}}});
+        expect(!profile_declares_cluster(selection) && vehicle_capture_selected(selection),
+               "capture draft declared a cluster");
+        write_private_json(selection / "profile-qnx.json",
+                           {{"schema", 1},
+                            {"status", "incomplete"},
+                            {"update", {{"sha256", std::string(64, 'b')}}}});
+        expect(profile_declares_cluster(selection) && !vehicle_capture_selected(selection),
+               "cluster from an owner update treated as a capture draft");
+        write_private_json(selection / "profile-qnx.json",
+                           {{"schema", 1},
+                            {"status", "incomplete"},
+                            {"hardware_adapter", "sa8155-qinggan11-731"}});
+        expect(profile_declares_cluster(selection) && !vehicle_capture_selected(selection),
+               "ready profile with an experimental cluster captured again");
+        write_private_json(selection / "profile-qnx.json", Json::object());
+        expect(profile_declares_cluster(selection),
+               "profile-qnx.json that is not an incomplete draft escaped the cluster checks");
+        write_private_json(selection / "profile.json", {{"schema", 1}, {"status", "incomplete"}});
+        expect(vehicle_capture_selected(selection), "incomplete profile skipped capture");
+        std::filesystem::remove(selection / "profile-qnx.json");
+        std::filesystem::create_directory(selection / "profile-qnx.json");
+        expect(profile_declares_cluster(selection),
+               "irregular profile-qnx.json escaped the cluster checks");
+
         std::cout
                 << "owner capture, verified cache and native partial update import passed; no Java/device/tool run\n";
 

@@ -1,5 +1,6 @@
 #include "cli_commands.hpp"
 #include "base_image.hpp"
+#include "vehicle_capture.hpp"
 
 namespace voyemu::cli {
 int test_command(const Arguments &args) {
@@ -237,11 +238,11 @@ int build_command(const Arguments &args, const Emit &emit) {
     const auto &selected = selection.name;
     const auto definition = authoring_profile(args.root, args.profile, selected);
 
-    // A profile without profile-qnx.json has no cluster, and without an installable QNX engine the
-    // default build prepares the machine without the cluster; an explicit --cluster=on stops at the
-    // engine.
+    // A profile that declares no cluster, without profile-qnx.json or with only the draft of a
+    // vehicle capture, has no cluster, and without an installable QNX engine the default build
+    // prepares the machine without the cluster; an explicit --cluster=on stops at the engine.
     const bool declared_cluster =
-            std::filesystem::exists(args.root / "profiles" / args.profile / "profile-qnx.json");
+            voyemu::profile_declares_cluster(args.root / "profiles" / args.profile);
     const auto unavailable = args.cluster_explicit || !args.multimedia || !declared_cluster
                                      ? std::string{}
                                      : voyemu::qnx_host_unavailable(args.root);

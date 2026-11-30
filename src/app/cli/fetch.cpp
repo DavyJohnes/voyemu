@@ -1566,8 +1566,7 @@ void bind_owner_inputs(const std::filesystem::path &root, std::string_view profi
                        const Json &definition, const Json &imported, Json &result) {
     const auto native_qnx = root / "profiles" / std::string(profile) / "profile-qnx.json";
     const auto owner_file = root / ".local/profiles" / std::string(profile) / "owner-inputs.json";
-    const bool declared_qnx = std::filesystem::exists(native_qnx) ||
-                              std::filesystem::is_symlink(native_qnx);
+    const bool declared_qnx = profile_declares_cluster(native_qnx.parent_path());
 
     if (!declared_qnx) {
         if (result.contains("qnx") || imported.contains("qnx")) {
@@ -2065,14 +2064,16 @@ Json fetch_native_inputs(const std::filesystem::path &root, std::string_view pro
 
     const auto profile_directory = root / "profiles" / std::string(profile);
 
+    // A vehicle captures an incomplete profile, and the cluster that capture.json declares for a
+    // profile without one; other vehicle imports pull the pinned originals below.
+    if (update.empty() && !serial.empty() && vehicle_capture_selected(profile_directory)) {
+        return capture_vehicle_inputs(root, profile, serial, offline);
+    }
+
     if (update.empty() && std::filesystem::is_regular_file(profile_directory / "profile.json") &&
         std::filesystem::is_regular_file(profile_directory / "capture.json") &&
         read_private_json(profile_directory / "profile.json", 512 * 1024)
                         .value("status", std::string("ready")) != "ready") {
-        if (!serial.empty()) {
-            return capture_vehicle_inputs(root, profile, serial, offline);
-        }
-
         const auto retained = original_input_plan(load_profile(root, profile));
 
         if (retained.empty()) {
@@ -2341,7 +2342,7 @@ Json fetch_native_inputs(const std::filesystem::path &root, std::string_view pro
 
     const auto native_qnx = recipe / "profile-qnx.json";
 
-    if (std::filesystem::exists(native_qnx)) {
+    if (profile_declares_cluster(recipe)) {
         if (update.empty()) {
             materialize_qnx_originals(root, input_profile, offline);
         }

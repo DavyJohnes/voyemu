@@ -146,6 +146,41 @@ Json native_qnx_originals(const std::filesystem::path &root, std::string_view pr
 }
 } // namespace
 
+bool profile_declares_cluster(const std::filesystem::path &directory) {
+    const auto file = directory / "profile-qnx.json";
+    const auto status = std::filesystem::symlink_status(file);
+
+    if (!std::filesystem::exists(status)) {
+        return false;
+    }
+
+    if (!std::filesystem::is_regular_file(status)) {
+        return true;
+    }
+
+    const auto definition = read_private_json(file, 128 * 1024);
+
+    return definition.value("status", std::string{}) != "incomplete" ||
+           definition.contains("hardware_adapter") || definition.contains("update");
+}
+
+bool vehicle_capture_selected(const std::filesystem::path &directory) {
+    const auto definition = directory / "profile.json", capture = directory / "capture.json";
+
+    if (!std::filesystem::is_regular_file(definition) ||
+        !std::filesystem::is_regular_file(capture)) {
+        return false;
+    }
+
+    if (read_private_json(definition, 512 * 1024).value("status", std::string("ready")) !=
+        "ready") {
+        return true;
+    }
+
+    return read_private_json(capture, 128 * 1024).contains("qnx") &&
+           !profile_declares_cluster(directory);
+}
+
 Json materialize_qnx_originals(const std::filesystem::path &root, std::string_view profile,
                                bool offline, std::uint64_t reserve_bytes) {
     if (reserve_bytes > (20ULL << 30)) {
