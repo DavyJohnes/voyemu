@@ -1,6 +1,6 @@
 #include "native_component.hpp"
-#include "deps.hpp"
 #include "download.hpp"
+#include "native_ndk_fixture.hpp"
 #include "os/https.hpp"
 #include "process.hpp"
 #include "profile_catalog.hpp"

@@ -138,8 +138,7 @@ jobs:
               with:
                   persist-credentials: false
                   ref: ${{ needs.select.outputs.commit }}
-            # The ci sets of the runner: Zig, CMake, Ninja and the JDK, and on macOS and Linux the SDK CMake
-            # whose Ninja the recipe runs.
+            # The ci set of the runner: Zig, CMake, Ninja and the JDK; the recipe runs that Ninja.
             - uses: ./.github/actions/toolchains
               with:
                   set: ${{ needs.select.outputs.set }}
@@ -178,10 +177,8 @@ jobs:
                   fi
                   git archive HEAD | tar -x -C "$root"
                   if [[ "$RUNNER_OS" != Windows ]]; then
-                      mkdir -p "$root/.local/toolchains/native-sdk"
-                      cp -R .local/toolchains/native-sdk/cmake "$root/.local/toolchains/native-sdk/"
                       root=$(cd "$root" && pwd -P)
-                      cmake "-DHOST=$HOST" "-DOUTPUT=$root/.local/build/qnx-host-payload" -P "$root/src/dev/qnx/qnx-host-build.cmake"
+                      cmake "-DHOST=$HOST" "-DOUTPUT=$root/.local/build/qnx-host-payload" "-DNINJA=$(command -v ninja)" -P "$root/src/dev/qnx/qnx-host-build.cmake"
                       .local/build/qnx-host/qnx_host_test --package "$HOST" "$root/.local/build/qnx-host-payload" "$PWD/.local/build/qnx-host/tree"
                   else
                       tree=$(cygpath -w "$PWD/.local/build/qnx-host/tree")

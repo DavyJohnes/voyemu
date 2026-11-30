@@ -11,6 +11,4 @@ const Json &embedded_toolchain_manifest();
 std::string native_runtime_file_pin(std::string_view host, const std::string &file);
 // The size of file pinned in sdk.runtimeFilePins.<host>.fileBytes.
 std::uint64_t native_runtime_file_bytes(std::string_view host, const std::string &file);
-// The pinned official NDK archive of this host, whose inventory an external NDK must match.
-const Json &native_ndk_archive();
 } // namespace voyemu

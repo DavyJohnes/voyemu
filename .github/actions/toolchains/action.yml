@@ -91,7 +91,7 @@ runs:
                   if ($LASTEXITCODE -ne 0) { throw "Download failed: $($pin.url)" }
                   if ((Get-FileHash -Algorithm SHA256 $destination).Hash -ne $pin.sha256) { throw "SHA-256 mismatch: $destination" }
               }
-              foreach ($tool in 'buildTools', 'platform', 'ndk', 'cmake') {
+              foreach ($tool in 'buildTools', 'platform', 'ndk') {
                   $pin = $manifest.sdk.archives.win32.$tool
                   $archive = ".local/toolchains/downloads/$(($pin.url -split '/')[-1])"
                   curl.exe -fsSL --retry 3 -o $archive $pin.url
@@ -101,11 +101,9 @@ runs:
                       buildTools { ".local/toolchains/java-sdk/build-tools/$($manifest.sdk.buildTools)" }
                       platform { ".local/toolchains/java-sdk/platforms/android-$($manifest.sdk.compileSdk)" }
                       ndk { ".local/toolchains/native-sdk/ndk/$($manifest.native.ndk)" }
-                      cmake { ".local/toolchains/native-sdk/cmake/$($manifest.native.cmake)" }
                   }
                   New-Item -ItemType Directory -Force $destination | Out-Null
-                  $strip = if ($tool -eq 'cmake') { 0 } else { 1 }
-                  & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $destination --strip-components=$strip
+                  & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $destination --strip-components=1
                   if ($LASTEXITCODE -ne 0) { throw "Extraction failed: $archive" }
               }
         - if: runner.os == 'Windows'

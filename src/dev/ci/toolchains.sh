@@ -130,14 +130,10 @@ while IFS=$'\t' read -r kind url sha destination binary; do
                 rmdir "$stage"/android-ndk-* "$stage"
             fi
             ;;
-        fixture-platform | fixture-cmake)
+        fixture-platform)
             fetch "$url" "$sha" "$archive"
             mkdir -p "$destination"
-            if [[ "$kind" == fixture-platform ]]; then
-                unzip -j -o -q "$archive" '*/android.jar' -d "$destination"
-            else
-                unzip -o -q "$archive" -d "$destination"
-            fi
+            unzip -j -o -q "$archive" '*/android.jar' -d "$destination"
             ;;
         kernel-ndk)
             fetch "$url" "$sha" "$archive"

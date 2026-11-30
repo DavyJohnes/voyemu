@@ -10,7 +10,6 @@
 #include "quickboot.hpp"
 #include "sdk_archive.hpp"
 #include <algorithm>
-#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <set>
@@ -192,53 +191,67 @@ std::string native_dependency_host() {
     return std::string(os::dependency_host);
 }
 
-std::vector<NativeDependency> native_dependencies(std::string_view host) {
-    // The NDK prebuilt directory of each pinned host; Apple Silicon runs the x86_64 NDK.
-    static const std::map<std::string_view, std::string_view> ndk_hosts{
-            {"darwin/arm64", "darwin-x86_64"},
-            {"darwin/x64", "darwin-x86_64"},
-            {"linux/x64", "linux-x86_64"},
-            {"win32/x64", "windows-x86_64"}};
-    const auto ndk_host = ndk_hosts.find(host);
-
-    if (ndk_host == ndk_hosts.end()) {
+namespace {
+// The sdk.archives pins of a pinned host such as "darwin/arm64".
+const Json &native_archives(std::string_view host) {
+    if (host != "darwin/arm64" && host != "darwin/x64" && host != "linux/x64" &&
+        host != "win32/x64") {
         throw VoyemuError("DEPS_HOST", "pinned host required");
     }
 
-    const bool windows = host == "win32/x64";
-    const auto &manifest = embedded_toolchain_manifest();
-    const auto &sdk = manifest.at("sdk"), &native = manifest.at("native");
-    const auto &pins = sdk.at("archives").at(std::string(host.substr(0, host.find('/'))));
+    return embedded_toolchain_manifest()
+            .at("sdk")
+            .at("archives")
+            .at(std::string(host.substr(0, host.find('/'))));
+}
+
+DownloadPin native_pin(const Json &value, const std::string &product, const Json &version) {
+    return DownloadPin{value.at("url").get<std::string>(), value.at("sha256").get<std::string>(),
+                       3ULL << 30, DownloadEncoding::raw,
+                       product + " " + version.get<std::string>()};
+}
+} // namespace
+
+std::vector<NativeDependency> native_dependencies(std::string_view host) {
+    const auto &pins = native_archives(host);
+    const auto &sdk = embedded_toolchain_manifest().at("sdk");
     const auto &emulator =
             pins.contains("emulatorByArch")
                     ? pins.at("emulatorByArch").at(std::string(host.substr(host.find('/') + 1)))
                     : pins.at("emulator");
-    const std::string suffix = windows ? ".exe" : "";
-    auto pin = [](const Json &value, const std::string &product, const Json &version) {
-        return DownloadPin{value.at("url").get<std::string>(),
-                           value.at("sha256").get<std::string>(), 3ULL << 30, DownloadEncoding::raw,
-                           product + " " + version.get<std::string>()};
-    };
+    const std::string suffix = host == "win32/x64" ? ".exe" : "";
 
     return {{"platform-tools",
              sdk.at("platformTools"),
-             pin(pins.at("platformTools"), "Android SDK Platform-Tools", sdk.at("platformTools")),
+             native_pin(pins.at("platformTools"), "Android SDK Platform-Tools",
+                        sdk.at("platformTools")),
              {"adb" + suffix}},
             {"emulator",
              sdk.at("emulator"),
-             pin(emulator, "Android Emulator", sdk.at("emulator")),
+             native_pin(emulator, "Android Emulator", sdk.at("emulator")),
              {"emulator" + suffix}},
             {"build-tools/" + sdk.at("buildTools").get<std::string>(),
              sdk.at("buildTools"),
-             pin(pins.at("buildTools"), "Android SDK Build-Tools", sdk.at("buildTools")),
-             {"aapt2" + suffix, "zipalign" + suffix}},
-            {"ndk/" + native.at("ndk").get<std::string>(),
+             native_pin(pins.at("buildTools"), "Android SDK Build-Tools", sdk.at("buildTools")),
+             {"aapt2" + suffix, "zipalign" + suffix}}};
+}
+
+std::vector<NativeDependency> retired_native_dependencies(std::string_view host) {
+    const auto &pins = native_archives(host);
+    const auto &native = embedded_toolchain_manifest().at("native");
+    const std::string suffix = host == "win32/x64" ? ".exe" : "";
+    // The NDK prebuilt directory of each pinned host; Apple Silicon runs the x86_64 NDK.
+    const auto ndk_host = host == "win32/x64"   ? "windows-x86_64"
+                          : host == "linux/x64" ? "linux-x86_64"
+                                                : "darwin-x86_64";
+
+    return {{"ndk/" + native.at("ndk").get<std::string>(),
              native.at("ndk"),
-             pin(pins.at("ndk"), "Android NDK", native.at("ndk")),
-             {"toolchains/llvm/prebuilt/" + std::string(ndk_host->second) + "/bin/clang" + suffix}},
+             native_pin(pins.at("ndk"), "Android NDK", native.at("ndk")),
+             {"toolchains/llvm/prebuilt/" + std::string(ndk_host) + "/bin/clang" + suffix}},
             {"cmake/" + native.at("cmake").get<std::string>(),
              native.at("cmake"),
-             pin(pins.at("cmake"), "CMake", native.at("cmake")),
+             native_pin(pins.at("cmake"), "CMake", native.at("cmake")),
              {"bin/cmake" + suffix, "bin/ninja" + suffix}}};
 }
 
@@ -458,224 +471,6 @@ bool native_dependency_receipt_matches(const Json &receipt, std::string_view hos
     return true;
 }
 
-Json inspect_external_ndk_inventory(const std::filesystem::path &ndk,
-                                    const std::string &archive_pin, std::uint64_t archive_bytes) {
-    Json files = Json::array();
-    std::uint64_t total = 0;
-
-    for (const auto &entry : std::filesystem::recursive_directory_iterator(ndk)) {
-        const auto relative = entry.path().lexically_relative(ndk);
-        const auto name = relative.generic_string();
-        const auto status = entry.symlink_status();
-
-        if (relative.empty() || relative.is_absolute() || relative != relative.lexically_normal() ||
-            name.size() > 2048) {
-            throw VoyemuError("DEPS_NDK_AUDIT", "unsafe inventory path");
-        }
-
-        for (const auto &part : relative) {
-            if (part == "." || part == "..") {
-                throw VoyemuError("DEPS_NDK_AUDIT", "unsafe inventory path");
-            }
-        }
-
-        if (std::filesystem::is_directory(status)) {
-            continue;
-        }
-
-        if (files.size() >= 100000) {
-            throw VoyemuError("DEPS_NDK_AUDIT", "inventory exceeds bound");
-        }
-
-        if (std::filesystem::is_symlink(status)) {
-            const auto link = std::filesystem::read_symlink(entry.path());
-
-            if (link.empty() || link.is_absolute()) {
-                throw VoyemuError("DEPS_NDK_AUDIT", "relative alias required");
-            }
-
-            const auto target = std::filesystem::canonical(entry.path()).lexically_relative(ndk);
-
-            if (target.empty() || target.is_absolute() || *target.begin() == ".." ||
-                !std::filesystem::is_regular_file(entry.path())) {
-                throw VoyemuError("DEPS_NDK_AUDIT", "alias escapes NDK or is not a file");
-            }
-
-            files.push_back({{"path", name}, {"link", link.generic_string()}});
-        } else {
-            if (!std::filesystem::is_regular_file(status) ||
-                std::filesystem::hard_link_count(entry.path()) != 1) {
-                throw VoyemuError("DEPS_NDK_AUDIT", "ordinary unaliased file required");
-            }
-
-            const auto bytes = entry.file_size();
-
-            if (bytes > (8ULL << 30) - total) {
-                throw VoyemuError("DEPS_NDK_AUDIT", "inventory bytes exceed bound");
-            }
-
-            const auto identity = cache_file_identity(entry.path());
-            const auto hash = sha256_file(entry.path());
-
-            if (cache_file_identity(entry.path()) != identity) {
-                throw VoyemuError("DEPS_NDK_AUDIT", "input changed while hashing");
-            }
-
-            files.push_back({{"path", name}, {"bytes", bytes}, {"sha256", hash}});
-            total += bytes;
-        }
-    }
-
-    std::sort(files.begin(), files.end(), [](const Json &a, const Json &b) {
-        return a.at("path").get<std::string>() < b.at("path").get<std::string>();
-    });
-
-    return {{"schema", 1},
-            {"kind", "audited-full-ndk"},
-            {"archive_sha256", archive_pin},
-            {"archive_bytes", archive_bytes},
-            {"files", files},
-            {"bytes", total},
-            {"copied_bytes", 0}};
-}
-
-std::string native_ndk_tool(std::string_view name) {
-    return "toolchains/llvm/prebuilt/" + std::string(os::ndk_host) + "/bin/" + std::string(name) +
-           std::string(os::executable_suffix);
-}
-
-std::filesystem::path native_ndk_directory(const std::filesystem::path &root) {
-    const auto version = embedded_toolchain_manifest().at("native").at("ndk").get<std::string>();
-    const char *value = std::getenv("NDK_HOME");
-
-    if (!value || !*value) {
-        return root / ".local/toolchains/native-sdk/ndk" / version;
-    }
-
-    const std::filesystem::path ndk(value);
-
-    if (!ndk.is_absolute() || ndk != ndk.lexically_normal() ||
-        std::filesystem::canonical(ndk) != ndk || !std::filesystem::is_directory(ndk)) {
-        throw VoyemuError("DEPS_NDK_PATH", "canonical NDK directory required");
-    }
-
-    for (const auto &at : os::ancestors(ndk)) {
-        if (std::filesystem::is_symlink(std::filesystem::symlink_status(at))) {
-            throw VoyemuError("DEPS_NDK_PATH", "linked NDK root rejected");
-        }
-    }
-
-    const auto meta = properties(text_file(ndk / "source.properties", 65536));
-
-    if (!meta.contains("Pkg.Revision") || meta.at("Pkg.Revision") != version) {
-        throw VoyemuError("DEPS_VERSION", "external NDK revision differs from pin");
-    }
-
-    const auto &spec = native_ndk_archive();
-    const auto archive_pin = spec.at("sha256").get<std::string>(),
-               inventory_pin = spec.at("inventory_sha256").get<std::string>();
-    const auto folder = root / ".local/toolchains/ndk-audits",
-               receipt = folder / (archive_pin + ".json");
-    Json audit;
-
-    if (std::filesystem::exists(receipt)) {
-        audit = read_private_json(receipt, 8 << 20);
-    } else {
-        audit = inspect_external_ndk_inventory(ndk, archive_pin,
-                                               spec.at("archive_bytes").get<std::uint64_t>());
-
-        if (sha256_bytes(audit.dump()) != inventory_pin) {
-            throw VoyemuError("DEPS_NDK_AUDIT", "inventory differs from pinned upstream inventory");
-        }
-
-        ensure_private_directory(folder);
-        write_private_json(receipt, audit, 8 << 20);
-    }
-
-    if (sha256_bytes(audit.dump()) != inventory_pin || audit.at("kind") != "audited-full-ndk" ||
-        audit.at("archive_sha256") != archive_pin || !audit.at("files").is_array() ||
-        audit.at("files").size() > 100000) {
-        throw VoyemuError("DEPS_NDK_AUDIT", "invalid pinned inventory");
-    }
-
-    std::set<std::string> expected;
-
-    for (const auto &entry : audit.at("files")) {
-        const auto name = entry.at("path").get<std::string>();
-        const std::filesystem::path relative(name);
-
-        if (relative.empty() || relative.is_absolute() || relative != relative.lexically_normal() ||
-            !expected.insert(name).second) {
-            throw VoyemuError("DEPS_NDK_AUDIT", "invalid inventory path");
-        }
-
-        for (const auto &part : relative) {
-            if (part == ".." || part == ".") {
-                throw VoyemuError("DEPS_NDK_AUDIT", "invalid inventory path");
-            }
-        }
-
-        const auto file = ndk / relative;
-
-        if (entry.contains("link")) {
-            if (!std::filesystem::is_symlink(std::filesystem::symlink_status(file)) ||
-                std::filesystem::read_symlink(file).generic_string() !=
-                        entry.at("link").get<std::string>()) {
-                throw VoyemuError("DEPS_NDK_LINK", "external alias changed");
-            }
-
-            const auto target = std::filesystem::canonical(file).lexically_relative(ndk);
-
-            if (target.empty() || target.is_absolute() || *target.begin() == "..") {
-                throw VoyemuError("DEPS_NDK_LINK", "external alias escapes NDK");
-            }
-        } else {
-            if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(file)) ||
-                std::filesystem::hard_link_count(file) != 1 ||
-                std::filesystem::file_size(file) != entry.at("bytes").get<std::uint64_t>()) {
-                throw VoyemuError("DEPS_NDK_FILE", "external NDK file missing or changed");
-            }
-
-            const auto identity = cache_file_identity(file);
-
-            if (sha256_file(file) != entry.at("sha256").get<std::string>() ||
-                cache_file_identity(file) != identity) {
-                throw VoyemuError("DEPS_NDK_FILE", "external NDK bytes changed");
-            }
-        }
-    }
-
-    std::size_t count = 0;
-
-    for (const auto &entry : std::filesystem::recursive_directory_iterator(ndk)) {
-        const auto status = entry.symlink_status();
-
-        if (std::filesystem::is_directory(status)) {
-            continue;
-        }
-
-        if ((!std::filesystem::is_regular_file(status) && !std::filesystem::is_symlink(status)) ||
-            !expected.contains(entry.path().lexically_relative(ndk).generic_string())) {
-            throw VoyemuError("DEPS_NDK_TREE", "extra or unsupported external NDK file");
-        }
-
-        ++count;
-    }
-
-    if (count != expected.size()) {
-        throw VoyemuError("DEPS_NDK_TREE", "external NDK inventory differs");
-    }
-
-    for (const auto &required : {std::string("build/cmake/android.toolchain.cmake"),
-                                 native_ndk_tool("clang"), native_ndk_tool("ld.lld")}) {
-        if (!expected.contains(required) || !std::filesystem::is_regular_file(ndk / required)) {
-            throw VoyemuError("DEPS_NDK_TOOL", "required NDK tool missing");
-        }
-    }
-
-    return ndk;
-}
-
 Json install_native_dependencies(const std::filesystem::path &root, bool offline,
                                  std::uint64_t reserve) {
     if (!root.is_absolute() || std::filesystem::canonical(root) != root) {
@@ -683,14 +478,7 @@ Json install_native_dependencies(const std::filesystem::path &root, bool offline
     }
 
     const auto host = native_dependency_host();
-    auto components = native_dependencies(host);
-    // Native guest components are CI-built release assets, so deps installs no NDK; an existing
-    // installation keeps the NDK that its receipt names.
-    components.erase(std::remove_if(components.begin(), components.end(),
-                                    [](const auto &c) {
-                                        return c.target.starts_with("ndk/");
-                                    }),
-                     components.end());
+    const auto components = native_dependencies(host);
 
     const auto manifest_pin = sha256_bytes(embedded_toolchain_manifest().dump());
     const auto sdk = root / ".local/toolchains/native-sdk";
@@ -711,15 +499,19 @@ Json install_native_dependencies(const std::filesystem::path &root, bool offline
         const auto receipt = read_private_json(sdk / "native-deps.json", 8 * 1024 * 1024);
         auto installed_components = components;
 
-        const auto names_ndk =
-                receipt.contains("components") && receipt.at("components").is_array() &&
-                std::any_of(receipt.at("components").begin(), receipt.at("components").end(),
-                            [](const Json &c) {
-                                return c.value("target", std::string{}).starts_with("ndk/");
-                            });
+        // An SDK of an earlier launcher also holds the NDK and the CMake that its receipt names;
+        // they stay verified with it until the SDK is reinstalled.
+        for (const auto &retired : retired_native_dependencies(host)) {
+            const auto &named = receipt.contains("components") &&
+                                                receipt.at("components").is_array()
+                                        ? receipt.at("components")
+                                        : Json::array();
 
-        if (names_ndk) {
-            installed_components = native_dependencies(host);
+            if (std::any_of(named.begin(), named.end(), [&](const Json &c) {
+                    return c.is_object() && c.value("target", std::string{}) == retired.target;
+                })) {
+                installed_components.push_back(retired);
+            }
         }
 
         if (!native_dependency_receipt_matches(receipt, host, installed_components)) {
@@ -789,8 +581,7 @@ Json install_native_dependencies(const std::filesystem::path &root, bool offline
 
         progress::report("extract", download_names(component.pin));
         const auto extraction = extract_sdk_archive(archive, component.pin.sha256,
-                                                    staging / component.target, reserve, 8ULL << 30,
-                                                    !component.target.starts_with("cmake/"));
+                                                    staging / component.target, reserve);
         verify_component(staging / component.target, component);
         installed.push_back({{"target", component.target},
                              {"revision", component.revision},

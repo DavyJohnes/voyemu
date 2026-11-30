@@ -23,10 +23,6 @@ const Json &embedded_toolchain_manifest() {
     return manifest;
 }
 
-const Json &native_ndk_archive() {
-    throw VoyemuError("FIXTURE", "portability fixture does not install an NDK");
-}
-
 std::string native_runtime_file_pin(std::string_view, const std::string &) {
     throw VoyemuError("FIXTURE", "portability fixture does not start Android");
 }

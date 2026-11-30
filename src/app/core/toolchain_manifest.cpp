@@ -1,6 +1,5 @@
 #include "toolchain_manifest.hpp"
 #include "error.hpp"
-#include "os/platform.hpp"
 #include "project_files.hpp"
 #include <stdexcept>
 namespace voyemu {
@@ -51,17 +50,5 @@ std::uint64_t native_runtime_file_bytes(std::string_view host, const std::string
     }
 
     return bytes->get<std::uint64_t>();
-}
-
-const Json &native_ndk_archive() {
-    if (os::dependency_system.empty()) {
-        throw VoyemuError("DEPS_HOST", "macOS, Windows x64 or Linux x64 required");
-    }
-
-    return embedded_toolchain_manifest()
-            .at("sdk")
-            .at("archives")
-            .at(std::string(os::dependency_system))
-            .at("ndk");
 }
 } // namespace voyemu

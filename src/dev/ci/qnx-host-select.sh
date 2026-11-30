@@ -10,8 +10,8 @@ else
     host=${INPUT_HOST:-}
 fi
 case "$host" in
-    macos-arm64) section=macos_arm64 runner=macos-15 set=macos fixtures=true toolchain=zig-macos-arm64 test=qnx_host_test ;;
-    linux-x64) section=linux_x64 runner=ubuntu-24.04 set=linux fixtures=true toolchain=zig-linux-x64 test=qnx_host_test ;;
+    macos-arm64) section=macos_arm64 runner=macos-15 set=macos fixtures=false toolchain=zig-macos-arm64 test=qnx_host_test ;;
+    linux-x64) section=linux_x64 runner=ubuntu-24.04 set=linux fixtures=false toolchain=zig-linux-x64 test=qnx_host_test ;;
     windows-x64) section=windows_file_backend runner=windows-2022 set=windows fixtures=false toolchain=zig-windows-x64 test=qnx_host_windows_test ;;
     *) echo "Unknown QNX engine host $host" >&2; exit 1 ;;
 esac

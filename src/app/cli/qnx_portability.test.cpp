@@ -90,10 +90,6 @@ void cache_host_tools(const std::filesystem::path &root, const std::filesystem::
             {{"build-tools/source.properties", properties(tools["sdk"]["buildTools"])},
              {"build-tools/aapt2", binary},
              {"build-tools/zipalign", binary}});
-    pins["cmake"] = cache_archive(cache / "native", "cmake",
-                                  {{"source.properties", properties(tools["native"]["cmake"])},
-                                   {"bin/cmake", binary},
-                                   {"bin/ninja", binary}});
     write_private_json(root / "toolchain-catalog.json", tools, 1 << 20);
 
     const bool macos = os::platform_name == "macOS";

@@ -145,7 +145,6 @@ function(fixture_inputs)
     sdk_archive(buildTools fixture-build-tools)
     sdk_archive(platform fixture-platform)
     sdk_archive(ndk fixture-ndk)
-    sdk_archive(cmake fixture-cmake)
 endfunction()
 
 function(kernel_base platform)

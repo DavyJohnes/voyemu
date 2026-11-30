@@ -10,7 +10,12 @@ struct NativeDependency {
     std::vector<std::string> executables;
 };
 std::string native_dependency_host();
+// The SDK components that deps installs: Platform-Tools, the Emulator and Build-Tools.
 std::vector<NativeDependency> native_dependencies(std::string_view host);
+// The NDK and the CMake package that SDKs of earlier launchers installed and their receipts name.
+// Native guest components are CI-built release assets and the QNX engine comes prebuilt, so deps
+// installs neither; an existing SDK keeps them verified until it is reinstalled.
+std::vector<NativeDependency> retired_native_dependencies(std::string_view host);
 std::vector<NativeDependency> native_runtime_dependencies(std::string_view host);
 // SDK identity is its exact component recipes, independent of unrelated toolchain entries.
 bool native_dependency_receipt_matches(const Json &receipt, std::string_view host,
@@ -23,13 +28,6 @@ enum class RuntimeSdkUse {
 Json verify_native_runtime_dependencies(const std::filesystem::path &sdk, const Json &binding,
                                         const std::vector<NativeDependency> &expected = {},
                                         RuntimeSdkUse use = RuntimeSdkUse::full_audit);
-// Reconstructs an upstream-format inventory without accepting it as a trust anchor.
-Json inspect_external_ndk_inventory(const std::filesystem::path &ndk,
-                                    const std::string &archive_pin, std::uint64_t archive_bytes);
-// A file of this host's NDK LLVM prebuilt bin directory, relative to the NDK root.
-std::string native_ndk_tool(std::string_view name);
-// Returns the selected NDK and verifies a pinned external inventory when configured.
-std::filesystem::path native_ndk_directory(const std::filesystem::path &root);
 Json install_native_dependencies(const std::filesystem::path &root, bool offline = false,
                                  std::uint64_t reserve_bytes = 20ULL << 30);
 } // namespace voyemu

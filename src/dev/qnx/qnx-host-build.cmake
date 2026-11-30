@@ -6,7 +6,7 @@
 #              -P src/dev/qnx/qnx-host-build.cmake
 # The build runs in a private stage below .local/build/tmp of the checkout that holds this script, and the
 # pinned inputs are cached in .local/toolchains/downloads/qnx-host as <SHA-256>.blob.
-# NINJA defaults to the Ninja of the SDK CMake package. The file prefix map removes the stage from every
+# NINJA defaults to the pinned Ninja of the developer tools that src/dev/toolchains/install.cmake installs. The file prefix map removes the stage from every
 # object, so builds in different roots yield the same bytes. A failed step keeps the stage and names its
 # log.
 cmake_minimum_required(VERSION 3.29)
@@ -32,11 +32,15 @@ string(JSON recipe GET "${catalog}" ${section})
 string(JSON qemu_version GET "${recipe}" version)
 if(NOT NINJA)
     file(READ "${root}/src/app/toolchain.json" toolchain)
-    string(JSON sdk_cmake GET "${toolchain}" native cmake)
-    set(NINJA "${root}/.local/toolchains/native-sdk/cmake/${sdk_cmake}/bin/ninja")
+    if(HOST STREQUAL linux-x64)
+        string(JSON ninja_directory GET "${toolchain}" developerTools linuxBuild ninja directory)
+    else()
+        string(JSON ninja_directory GET "${toolchain}" developerTools macosBuild ninja directory)
+    endif()
+    set(NINJA "${root}/${ninja_directory}/ninja")
 endif()
 if(NOT EXISTS "${NINJA}")
-    message(FATAL_ERROR "Ninja missing: ${NINJA}; run deps for the SDK CMake package or pass -DNINJA")
+    message(FATAL_ERROR "Ninja missing: ${NINJA}; run cmake -DTOOLS=build -P src/dev/toolchains/install.cmake or pass -DNINJA")
 endif()
 get_filename_component(ninja_directory "${NINJA}" DIRECTORY)
 set(cache "${root}/.local/toolchains/downloads/qnx-host")

@@ -1,5 +1,6 @@
 #include "deps.hpp"
 #include "deps_test_host.hpp"
+#include "native_ndk_fixture.hpp"
 #include "os/fs.hpp"
 #include "os/platform.hpp"
 #include "os/process.hpp"
@@ -150,16 +151,15 @@ static void runtime_binding_checks(const std::filesystem::path &root) {
     check(rejected, "ready launch accepted an unaudited emulator file");
 }
 
-static void installed_metadata_checks(const std::filesystem::path &root) {
-    const auto project = root / "metadata-project", sdk = project / ".local/toolchains/native-sdk";
-
-    ensure_private_directory(project);
+// Writes an installed SDK of recipe with its receipt into project and returns its files.
+static Json installed_sdk_fixture(const std::filesystem::path &project,
+                                  const std::vector<NativeDependency> &recipe) {
+    const auto sdk = project / ".local/toolchains/native-sdk";
     auto put = [](const std::filesystem::path &file, const std::string &text) {
         ensure_private_directory(file.parent_path());
         std::ofstream(file, std::ios::binary) << text;
     };
     const std::string binary = native_magic() + "fixture";
-    const auto recipe = native_dependencies(native_dependency_host());
     Json receipt = {
             {"schema", 1}, {"host", native_dependency_host()}, {"components", Json::array()}};
 
@@ -192,6 +192,66 @@ static void installed_metadata_checks(const std::filesystem::path &root) {
     receipt["files"] = files.size();
     receipt["tree_sha256"] = sha256_bytes(files.dump());
     write_private_json(sdk / "native-deps.json", receipt);
+
+    return files;
+}
+
+// deps installs no NDK and no CMake, while an SDK of an earlier launcher that holds them stays
+// verified with the exact recipes that its receipt names.
+static void retired_component_checks(const std::filesystem::path &root) {
+    const auto host = native_dependency_host();
+    const auto current = native_dependencies(host), retired = retired_native_dependencies(host);
+    const auto with = [&](const std::vector<std::string> &prefixes) {
+        auto recipe = current;
+
+        for (const auto &component : retired) {
+            for (const auto &prefix : prefixes) {
+                if (component.target.starts_with(prefix)) {
+                    recipe.push_back(component);
+                }
+            }
+        }
+
+        return recipe;
+    };
+
+    for (const auto &[name, recipe] : std::map<std::string, std::vector<NativeDependency>>{
+                 {"ndk-cmake", with({"ndk/", "cmake/"})},
+                 {"ndk", with({"ndk/"})},
+                 {"cmake", with({"cmake/"})}}) {
+        const auto project = root / ("retired-" + name);
+        ensure_private_directory(project);
+        const auto files = installed_sdk_fixture(project, recipe);
+        const auto installed = install_native_dependencies(project, true, 0);
+        check(installed.at("cached") == true && installed.at("files") == files.size(),
+              "SDK of an earlier launcher with retired components rejected");
+    }
+
+    auto changed = with({"cmake/"});
+    changed.back().pin.sha256 = std::string(64, '0');
+    const auto project = root / "retired-changed";
+    ensure_private_directory(project);
+    installed_sdk_fixture(project, changed);
+    bool rejected = false;
+    try {
+        install_native_dependencies(project, true, 0);
+    } catch (const std::exception &error) {
+        rejected = std::string_view(error.what()).starts_with("DEPS_INSTALL:");
+    }
+
+    check(rejected, "retired component of another pin accepted");
+}
+
+static void installed_metadata_checks(const std::filesystem::path &root) {
+    const auto project = root / "metadata-project", sdk = project / ".local/toolchains/native-sdk";
+
+    ensure_private_directory(project);
+    auto put = [](const std::filesystem::path &file, const std::string &text) {
+        ensure_private_directory(file.parent_path());
+        std::ofstream(file, std::ios::binary) << text;
+    };
+    const auto files = installed_sdk_fixture(project,
+                                             native_dependencies(native_dependency_host()));
     check(install_native_dependencies(project, true, 0).at("ready") == true,
           "baseline installed fixture rejected");
     const std::string metadata =
@@ -272,7 +332,8 @@ int main(int argc, char **argv) {
 
         for (const auto *host : {"darwin/arm64", "darwin/x64", "win32/x64"}) {
             const auto components = native_dependencies(host);
-            check(components.size() == 5, "five native SDK components");
+            check(components.size() == 3 && retired_native_dependencies(host).size() == 2,
+                  "three native SDK components, the NDK and CMake retired");
             check(native_runtime_dependencies(host).size() == 2,
                   "runtime only needs emulator and ADB components");
             std::set<std::string> targets;
@@ -378,7 +439,13 @@ int main(int argc, char **argv) {
         const std::map<std::string_view, std::vector<std::string>> archive_names{
                 {"darwin", {"darwin", "macosx"}}, {"linux", {"linux"}}, {"win32", {"win"}}};
 
-        for (const auto &component : native_dependencies(native_dependency_host())) {
+        auto selected = native_dependencies(native_dependency_host());
+
+        for (auto &component : retired_native_dependencies(native_dependency_host())) {
+            selected.push_back(std::move(component));
+        }
+
+        for (const auto &component : selected) {
             const auto &names = archive_names.at(os::dependency_system);
             check(std::any_of(names.begin(), names.end(),
                               [&](const std::string &name) {
@@ -389,8 +456,8 @@ int main(int argc, char **argv) {
                   "archive of another host selected");
         }
 
-        check(native_dependencies(native_dependency_host())
-                              .at(3)
+        check(retired_native_dependencies(native_dependency_host())
+                              .at(0)
                               .executables.at(0)
                               .starts_with("toolchains/llvm/prebuilt/" + std::string(os::ndk_host) +
                                            "/") &&
@@ -413,6 +480,7 @@ int main(int argc, char **argv) {
         } cleanup{root};
         runtime_binding_checks(root);
         installed_metadata_checks(root);
+        retired_component_checks(root);
 
         // Creating a symbolic link needs a privilege on Windows.
         if (!os::host_windows) {
