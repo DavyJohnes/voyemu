@@ -2,6 +2,47 @@
 
 English | [Русский](CHANGELOG.ru.md) | [README](README.md)
 
+## 1.0.0-beta4 — 2026-11-30
+
+Beta4 makes the launcher behave the same on macOS, Linux and Windows in more places and removes the system libraries it needed on Linux. Android sessions keep the HOME screen that the machine holds.
+
+### Hosts
+
+- HTTPS downloads and the connection to the Android emulator use the same curl with Mbed TLS on every host. Voyemu trusts the root certificates of the system: the Windows certificate store, the macOS keychain or the CA bundle of the Linux distribution. On Linux, Voyemu no longer needs the system libcurl or OpenSSL `libcrypto`.
+- Voyemu takes a proxy from the `https_proxy`, `all_proxy` and `no_proxy` environment variables on every host. On Windows, the system proxy settings no longer apply.
+- Machine state files, API admission records and provider requests are locked and written the same way on every host.
+
+### Android
+
+- A session starts the HOME activity that the machine holds. Preparation sets the HOME of the firmware; when you select another HOME in Android, later sessions start that one.
+- Stopping a session waits for the Android emulator to exit; the first `stop` on Linux no longer ends with `ANDROID_STOP_TIMEOUT_UNKNOWN`.
+- A warm Android reboot no longer reports readiness from the previous boot.
+- `multimedia.usb.attach` keeps the result of a completed plug when the guest volume check does not fit into the request deadline; on Windows, the first attach of a drive no longer fails with `ANDROID_STARTUP_DEADLINE`.
+- `session.ui` reads every Android observation from the attached-window tree and reports more view properties, such as text selection, checked and scrollable state, drawables and colours.
+
+### Profiles
+
+- Free 6.11.1: the Android UI observer works on the ARM and x86_64 targets.
+- Passion: Voyemu imports flat OTA payloads and unpacked firmware updates.
+
+### Preparation
+
+- A machine can be prepared directly on another disk and still be checked after it is moved.
+
+### Known limitations
+
+- The QNX instrument cluster is currently unavailable in the Passion profile.
+- Android UI observations can be incomplete.
+- Voyemu does not support real calls, host microphone input or OEM cloud services.
+
+### Known issues
+
+- On Free 6.0.3 (`free-09-chinese-20260106-6.0.3`), the QNX cluster shows the wrong startup animation.
+- On Free 6.11.1 and 7.3.1, a factory build can exit with code `4` if ADB disconnects while applying the Android wallpaper. A reliable fix has yet to be confirmed.
+- On Free 6.11.1 and 7.3.1, the rear-screen app (ThirdScreen) may crash if SELinux denies a write to the Android property `qinggan.thirdscreen.standby`.
+- Free 7.3.1: continuous video playback, photo display and DVR preview are not yet consistently verified in a combined cold session. The Android UI observer can reject the current UI tree with `TREE_REJECTED`, leaving the application state unconfirmed.
+- A clean Passion 2.1.4.80 multimedia build fails because the release lacks the native `hab-socket` component.
+
 ## 1.0.0-beta3 — 2026-11-25
 
 ### Command line
