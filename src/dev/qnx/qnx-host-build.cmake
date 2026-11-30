@@ -5,7 +5,7 @@
 # Usage: cmake -DHOST=linux-x64|macos-arm64 -DOUTPUT=<new directory> [-DNINJA=<ninja>]
 #              -P src/dev/qnx/qnx-host-build.cmake
 # The build runs in a private stage below .local/build/tmp of the checkout that holds this script, and the
-# pinned inputs are cached in .local/toolchains/downloads/qnx-host as <SHA-256>.blob, the cache of deps.
+# pinned inputs are cached in .local/toolchains/downloads/qnx-host as <SHA-256>.blob.
 # NINJA defaults to the Ninja of the SDK CMake package. The file prefix map removes the stage from every
 # object, so builds in different roots yield the same bytes. A failed step keeps the stage and names its
 # log.

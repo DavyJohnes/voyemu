@@ -125,7 +125,7 @@ int deps_command(const Arguments &args, const Emit &emit) {
             },
             false);
 
-    // While the QNX engine of this host can be neither downloaded nor taken from the cache, deps
+    // While the QNX engine of this host is pending or its release asset is not published, deps
     // reports it unavailable and machines run without the cluster.
     try {
         result["qnx_host"] = step("qnx_host", [&] {
@@ -141,7 +141,10 @@ int deps_command(const Arguments &args, const Emit &emit) {
             return engine;
         });
     } catch (const std::runtime_error &error) {
-        if (!std::string_view(error.what()).starts_with("QNX_HOST_ASSET_MISSING:")) {
+        const std::string_view message = error.what();
+
+        if (!message.starts_with("QNX_HOST_ASSET_MISSING:") &&
+            !message.starts_with("ASSET_MISSING:")) {
             throw;
         }
 

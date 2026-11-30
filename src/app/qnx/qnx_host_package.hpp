@@ -154,7 +154,7 @@ inline std::string check_qnx_host_asset(const Json &catalog, const std::string &
             std::filesystem::remove_all(path, error);
         }
     } owned{scratch};
-    const auto cache = scratch / ".local/toolchains/downloads/qnx-host";
+    const auto cache = pinned_asset_cache(scratch);
     ensure_private_directory(cache);
     const auto sha = sha256_file(asset);
     std::filesystem::copy_file(asset, cache / (sha + ".blob"));

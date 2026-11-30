@@ -108,7 +108,7 @@ void cache_host_tools(const std::filesystem::path &root, const std::filesystem::
                         {"recipe", recipe},
                         {"component_sha256", sha256_bytes(recipe.dump())},
                         {"executable_sha256", sha256_file(engine)}});
-    const auto download = cache / "qnx-host", asset = download / "engine.zip";
+    const auto download = pinned_asset_cache(root), asset = download / "engine.zip";
     ensure_private_directory(download);
     write_qnx_host_asset(payload, asset, true, macos ? "macos-arm64" : "linux-x64");
     const auto sha = sha256_file(asset);

@@ -4,6 +4,7 @@
 #include "error.hpp"
 #include "model.hpp"
 #include "owner_lock.hpp"
+#include "pinned_asset.hpp"
 #include "process.hpp"
 #include "progress.hpp"
 #include "zip_archive.hpp"
@@ -74,9 +75,10 @@ inline std::string qnx_host_source_info(const std::string &host) {
            "are included in the source companion.\n";
 }
 
-// Downloads the pinned engine asset, a ZIP of the installed engine files, and extracts its regular
-// members into the fresh directory destination. The caller checks the files against its recipe;
-// version names the engine on the console. transport replaces HTTPS in contract tests.
+// Installs the pinned engine asset, a ZIP of the installed engine files, with the asset installer
+// and extracts its regular members into the fresh directory destination. The caller checks the
+// files against its recipe; version names the engine on the console. transport replaces HTTPS in
+// contract tests.
 inline void extract_prebuilt_qnx_host(const std::filesystem::path &root, const Json &pin,
                                       const std::filesystem::path &destination, bool offline,
                                       std::uint64_t reserve, const std::string &host,
@@ -91,20 +93,7 @@ inline void extract_prebuilt_qnx_host(const std::filesystem::path &root, const J
                                {},
                                "qnx_host",
                                version};
-    std::filesystem::path archive;
-
-    // An asset that its server does not publish yet, HTTP 404, has no fallback in the launcher.
-    try {
-        archive = download_pinned(download, root / ".local/toolchains/downloads/qnx-host", offline,
-                                  reserve, transport)
-                          .file;
-    } catch (const std::runtime_error &) {
-        if (!download_unpublished(std::current_exception())) {
-            throw;
-        }
-
-        throw VoyemuError("QNX_HOST_ASSET_MISSING", qnx_host_asset_missing_reason());
-    }
+    const auto archive = install_pinned_asset(root, download, offline, reserve, transport);
 
     progress::report("extract", download_names(download));
 

@@ -36,7 +36,7 @@ std::string text(const std::filesystem::path &path) {
 
 void retained_asset(const std::filesystem::path &root, const std::filesystem::path &asset,
                     const Json &pin) {
-    const auto downloads = root / ".local/toolchains/downloads/qnx-host";
+    const auto downloads = pinned_asset_cache(root);
 
     ensure_private_directory(downloads);
     std::filesystem::copy_file(asset, downloads / (pin.at("sha256").get<std::string>() + ".blob"));
@@ -334,8 +334,9 @@ int main(int argc, char **argv) {
                       std::string::npos,
               "the unavailable engine names its CMake recipe");
         {
-            // A pinned asset that its server does not publish yet, HTTP 404, is missing; the
-            // launcher has no source build to fall back to, and other failures stay as they are.
+            // The engine is installed like every other release asset: HTTP 404 is ASSET_MISSING,
+            // the launcher has no source build to fall back to, and other failures stay as they
+            // are.
             const auto missing_root = root / ".local/build/tmp" /
                                       ("qnx-host-missing-test-" + random_token());
             ensure_private_directory(missing_root);
@@ -355,10 +356,11 @@ int main(int argc, char **argv) {
                         });
             });
             std::filesystem::remove_all(missing_root);
-            check(unpublished.starts_with("QNX_HOST_ASSET_MISSING: ") &&
-                          unpublished.find("qnx-host-build.cmake") != std::string::npos,
+            check(unpublished.starts_with("ASSET_MISSING: ") &&
+                          unpublished.find("https://example.invalid/qnx-host.zip") !=
+                                  std::string::npos,
                   "an unpublished engine asset is missing: " + unpublished);
-            check(!unreachable.empty() && !unreachable.starts_with("QNX_HOST_ASSET_MISSING"),
+            check(!unreachable.empty() && !unreachable.starts_with("ASSET_MISSING"),
                   "a network failure stays a download failure: " + unreachable);
         }
         const auto scratch = root / ".local/build/tmp" /
@@ -420,7 +422,7 @@ int main(int argc, char **argv) {
                                             "macos-arm64");
               }).starts_with("DOWNLOAD_OFFLINE:"),
               "missing asset is reported offline");
-        const auto cache = scratch / ".local/toolchains/downloads/qnx-host";
+        const auto cache = pinned_asset_cache(scratch);
         ensure_private_directory(cache);
         {
             std::ofstream out(cache / (sha + ".blob"), std::ios::binary);
