@@ -458,9 +458,9 @@ int main(int argc, char **argv) {
                                                                contexts);
             check(keymapped ==
                           mapped +
-                                  "qg.key_manager u:object_r:voyemu_cockpit_service:s0\nqg.power_manager u:object_r:voyemu_cockpit_service:s0\nqg.cluster.service u:object_r:voyemu_cockpit_service:s0\nqg.system_policy u:object_r:voyemu_cockpit_service:s0\nqg.qgbus_service u:object_r:voyemu_cockpit_service:s0\nqg.carsignal u:object_r:voyemu_cockpit_service:s0\nqg.audio_policy u:object_r:voyemu_cockpit_service:s0\n",
-                  "Free adds only genuine KeyManager, PowerManager, SystemPolicy, QGBus, car signal and"
-                  " AudioPolicy service names");
+                                  "qg.key_manager u:object_r:voyemu_cockpit_service:s0\nqg.power_manager u:object_r:voyemu_cockpit_service:s0\nqg.cluster.service u:object_r:voyemu_cockpit_service:s0\nqg.system_policy u:object_r:voyemu_cockpit_service:s0\nqg.qgbus_service u:object_r:voyemu_cockpit_service:s0\nqg.carsignal u:object_r:voyemu_cockpit_service:s0\nqg.audio_policy u:object_r:voyemu_cockpit_service:s0\ndls_tbox_service u:object_r:voyemu_cockpit_service:s0\n",
+                  "Free adds only genuine KeyManager, PowerManager, SystemPolicy, QGBus, car signal,"
+                  " AudioPolicy and TBox service names");
             check(mapped.find("qg.key_manager") == std::string::npos &&
                           rejects("keymanager-contexts-api30", 28, contexts) &&
                           rejects("keymanager-contexts-api30", 30, keymapped) &&

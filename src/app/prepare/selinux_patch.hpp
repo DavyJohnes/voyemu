@@ -56,7 +56,7 @@ inline constexpr std::array<Api30FileRecipe, 3> api30_file_recipes = {
 inline constexpr std::array<Api30FileRecipe, 9> qinggan11_original_navi_api30_file_recipes = {
         {{"keymanager-contexts-api30", "/system/etc/selinux/plat_service_contexts",
           "e4a9f3406dc9c3ff5a03c4b478941e02bede17ee95798bdbce1a31cc33f40959",
-          "d73bcfe6f82f18f52e40e86d55f2a1163d2b526a0143bee9322d0ea5da368061"},
+          "8ab6442c858f19120c1d2dfd8fc51c41bcf10ca517cc788c4682aa6c375cfe20"},
          {"public-qg-runtime-api30", "/system/etc/public.libraries.txt",
           "34c43bf7099fc57daf2db5de07891eb20f76eafa6d9d8a4f4f01e0cefb48c070",
           "61307bd17de318871f19ed5effede9e65204d7c510e246d91155cc7162744763"},

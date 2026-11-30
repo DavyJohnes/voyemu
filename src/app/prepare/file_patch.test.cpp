@@ -782,16 +782,16 @@ int main(int argc, char **argv) {
             nodes[2].scope = qinggan11_scope;
             PinnedFilePatch key{"keymanager-contexts-api30", 30, contexts,
                                 "e4a9f3406dc9c3ff5a03c4b478941e02bede17ee95798bdbce1a31cc33f40959",
-                                "d73bcfe6f82f18f52e40e86d55f2a1163d2b526a0143bee9322d0ea5da368061"};
+                                "8ab6442c858f19120c1d2dfd8fc51c41bcf10ca517cc788c4682aa6c375cfe20"};
             key.scope = qinggan11_scope;
             const auto keyoutput = prepare_file_patches(std::vector<PinnedFilePatch>{key});
             const auto legacy_context =
                     prepare_file_patches(std::vector<PinnedFilePatch>{nodes[1]})[0];
             check(keyoutput[0] ==
                           legacy_context +
-                                  "qg.key_manager u:object_r:voyemu_cockpit_service:s0\nqg.power_manager u:object_r:voyemu_cockpit_service:s0\nqg.cluster.service u:object_r:voyemu_cockpit_service:s0\nqg.system_policy u:object_r:voyemu_cockpit_service:s0\nqg.qgbus_service u:object_r:voyemu_cockpit_service:s0\nqg.carsignal u:object_r:voyemu_cockpit_service:s0\nqg.audio_policy u:object_r:voyemu_cockpit_service:s0\n",
-                  "Free OEM key, power, cluster, SystemPolicy, QGBus, car signal and AudioPolicy service"
-                  " contexts only; generic context preserved");
+                                  "qg.key_manager u:object_r:voyemu_cockpit_service:s0\nqg.power_manager u:object_r:voyemu_cockpit_service:s0\nqg.cluster.service u:object_r:voyemu_cockpit_service:s0\nqg.system_policy u:object_r:voyemu_cockpit_service:s0\nqg.qgbus_service u:object_r:voyemu_cockpit_service:s0\nqg.carsignal u:object_r:voyemu_cockpit_service:s0\nqg.audio_policy u:object_r:voyemu_cockpit_service:s0\ndls_tbox_service u:object_r:voyemu_cockpit_service:s0\n",
+                  "Free OEM key, power, cluster, SystemPolicy, QGBus, car signal, AudioPolicy and TBox"
+                  " service contexts only; generic context preserved");
 
             for (unsigned mode = 0; mode < 8; ++mode) {
                 auto bad = key;

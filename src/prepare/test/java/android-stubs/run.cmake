@@ -116,6 +116,8 @@ check(com.voyemu.input.WheelInputSessionTest
     FILES "${COMMON09}/components/oem-services/src/com/voyemu/input/WheelInputSession.java")
 check(com.voyemu.oem.CarSignalStubTest
     FILES "${T}/fixtures/carsignal" "${ROOT}/profiles/common/components/carsignal/src")
+check(com.voyemu.oem.TBoxStubTest
+    FILES "${T}/fixtures/carsignal" "${ROOT}/profiles/common/components/tbox/src")
 check(com.qinggan.audiopolicy.AudioPolicyStubServiceTest
     FILES "${T}/fixtures/audiopolicy-stub" "${COMMON09}/components/audiopolicy/src/compile-only"
         "${COMMON09}/components/audiopolicy/src/com/qinggan/audiopolicy/AudioPolicyStubService.java")

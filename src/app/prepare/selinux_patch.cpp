@@ -543,10 +543,10 @@ std::string apply_selinux_context_patch(std::string_view id, unsigned api, std::
 
         auto output = apply_selinux_context_patch("selinux-service-contexts-api30", api, input);
         output +=
-                "qg.key_manager u:object_r:voyemu_cockpit_service:s0\nqg.power_manager u:object_r:voyemu_cockpit_service:s0\nqg.cluster.service u:object_r:voyemu_cockpit_service:s0\nqg.system_policy u:object_r:voyemu_cockpit_service:s0\nqg.qgbus_service u:object_r:voyemu_cockpit_service:s0\nqg.carsignal u:object_r:voyemu_cockpit_service:s0\nqg.audio_policy u:object_r:voyemu_cockpit_service:s0\n";
+                "qg.key_manager u:object_r:voyemu_cockpit_service:s0\nqg.power_manager u:object_r:voyemu_cockpit_service:s0\nqg.cluster.service u:object_r:voyemu_cockpit_service:s0\nqg.system_policy u:object_r:voyemu_cockpit_service:s0\nqg.qgbus_service u:object_r:voyemu_cockpit_service:s0\nqg.carsignal u:object_r:voyemu_cockpit_service:s0\nqg.audio_policy u:object_r:voyemu_cockpit_service:s0\ndls_tbox_service u:object_r:voyemu_cockpit_service:s0\n";
 
         if (sha256_bytes(output) !=
-            "d73bcfe6f82f18f52e40e86d55f2a1163d2b526a0143bee9322d0ea5da368061") {
+            "8ab6442c858f19120c1d2dfd8fc51c41bcf10ca517cc788c4682aa6c375cfe20") {
             throw VoyemuError("SELINUX_PATCH_MISMATCH", "KeyManager context output differs");
         }
 

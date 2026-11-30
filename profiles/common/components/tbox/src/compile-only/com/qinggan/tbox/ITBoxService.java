@@ -14,6 +14,8 @@ public interface ITBoxService extends android.os.IInterface {
 
     int getECallType() throws android.os.RemoteException;
 
+    int getEcallActivationType() throws android.os.RemoteException;
+
     boolean getEFenceEnable() throws android.os.RemoteException;
 
     int getEFenceRange() throws android.os.RemoteException;
@@ -43,6 +45,8 @@ public interface ITBoxService extends android.os.IInterface {
     String getTBoxIMEI() throws android.os.RemoteException;
 
     String getTBoxIMSI() throws android.os.RemoteException;
+
+    String getTBoxInfo(int p0) throws android.os.RemoteException;
 
     String getTBoxMCUVersion() throws android.os.RemoteException;
 
@@ -83,6 +87,8 @@ public interface ITBoxService extends android.os.IInterface {
     void set5GSwitch(int p0) throws android.os.RemoteException;
 
     void setEFenceStatus(boolean p0, int p1, int p2) throws android.os.RemoteException;
+
+    boolean setTBoxInfo(int p0, String p1) throws android.os.RemoteException;
 
     void setTimeZone(int p0) throws android.os.RemoteException;
 

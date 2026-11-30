@@ -10,7 +10,10 @@ import android.util.Log;
 
 import java.lang.reflect.Method;
 
-/** Registers the OEM screen-power Binder and the shared OEM car signal Binder for this profile. */
+/**
+ * Registers the OEM screen-power Binder and the shared OEM car signal and TBox Binders for this
+ * profile.
+ */
 public final class RegistrationService extends Service {
     private PowerManagerStub power;
 
@@ -38,6 +41,9 @@ public final class RegistrationService extends Service {
             Log.i("VoyemuOemPower", "registered qg.power_manager");
             add.invoke(null, "qg.carsignal", new CarSignalStub());
             Log.i("VoyemuOemPower", "registered qg.carsignal");
+            // OEM clients poll for the telematics unit every 200 ms until it exists.
+            add.invoke(null, "dls_tbox_service", new TBoxStub());
+            Log.i("VoyemuOemPower", "registered dls_tbox_service");
         } catch (Exception failure) {
             // checkstyle-allow IllegalCatch: reflection or platform registration failure becomes an
             // OEM power startup failure

@@ -4,11 +4,14 @@ import com.qinggan.tbox.ITBoxListener;
 import com.qinggan.tbox.ITBoxService;
 
 /**
- * Emulator stub for the OEM dls_tbox_service binder (com.qinggan.tbox.ITBoxService).
+ * Emulator stub for the OEM dls_tbox_service binder (com.qinggan.tbox.ITBoxService) of Free A9 and
+ * Free A11.
  *
  * <p>The TBox (telematics unit) does not exist in the emulator: network getters report "no
  * service", identity getters return empty strings (they are private-data carriers and must not be
- * invented), calls and upgrade commands are recorded and ignored.
+ * invented), calls and upgrade commands are recorded and ignored. The A11 interface appends
+ * getTBoxInfo, setTBoxInfo and getEcallActivationType to the A9 one; an A9 donor Stub simply never
+ * dispatches them.
  */
 public class TBoxStub extends ITBoxService.Stub {
     private static final String TAG = "VoyemuOemStub";
@@ -20,6 +23,11 @@ public class TBoxStub extends ITBoxService.Stub {
 
     @Override
     public int getECallType() {
+        return 0;
+    }
+
+    @Override
+    public int getEcallActivationType() {
         return 0;
     }
 
@@ -97,6 +105,11 @@ public class TBoxStub extends ITBoxService.Stub {
 
     @Override
     public String getTBoxIMSI() {
+        return "";
+    }
+
+    @Override
+    public String getTBoxInfo(int key) {
         return "";
     }
 
@@ -201,6 +214,13 @@ public class TBoxStub extends ITBoxService.Stub {
     @Override
     public void setEFenceStatus(boolean enable, int range, int sensitivity) {
         logIgnored("setEFenceStatus");
+    }
+
+    @Override
+    public boolean setTBoxInfo(int key, String value) {
+        logIgnored("setTBoxInfo");
+
+        return false;
     }
 
     @Override

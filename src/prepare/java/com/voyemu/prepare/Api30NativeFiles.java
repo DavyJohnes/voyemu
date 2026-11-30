@@ -35,7 +35,7 @@ final class Api30NativeFiles {
                             "keymanager-contexts-api30",
                             "/system/etc/selinux/plat_service_contexts",
                             "e4a9f3406dc9c3ff5a03c4b478941e02bede17ee95798bdbce1a31cc33f40959",
-                            "d73bcfe6f82f18f52e40e86d55f2a1163d2b526a0143bee9322d0ea5da368061"),
+                            "8ab6442c858f19120c1d2dfd8fc51c41bcf10ca517cc788c4682aa6c375cfe20"),
                     new Spec(
                             "public-qg-runtime-api30",
                             "/system/etc/public.libraries.txt",
