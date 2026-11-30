@@ -9,51 +9,77 @@ import org.json.JSONObject;
 final class AttachedJson {
     private AttachedJson() {}
 
-    static JSONObject window(ViewServer.Window window) throws Exception {
-        return new JSONObject()
-                .put("id", window.hash)
-                .put("title", window.title)
-                .put("display_id", window.display)
-                .put(
-                        "identity_basis",
-                        ObserverPlatform.provenance(
-                                Build.VERSION.SDK_INT, "", "windowstate_identity_hash"))
-                .put("source", "viewserver_legacy_dump")
-                .put("package", window.ownerPackage == null ? JSONObject.NULL : window.ownerPackage)
-                .put("frame", window.frame == null ? JSONObject.NULL : new JSONArray(window.frame))
-                .put("layer", JSONObject.NULL)
-                .put("bounds", window.frame == null ? JSONObject.NULL : new JSONArray(window.frame))
-                .put("type", window.type == null ? JSONObject.NULL : window.type)
-                .put(
-                        "type_name",
-                        WindowTypeMetadata.name(window.type) == null
-                                ? JSONObject.NULL
-                                : WindowTypeMetadata.name(window.type))
-                .put("wm_order", window.order == null ? JSONObject.NULL : window.order)
-                .put("wm_order_verified", window.order != null)
-                .put("touchable", window.touchable == null ? JSONObject.NULL : window.touchable)
-                .put(
-                        "current_focus",
-                        window.currentFocus == null ? JSONObject.NULL : window.currentFocus)
-                .put("read_complete", false)
-                .put("owner_uid", window.ownerUid == null ? JSONObject.NULL : window.ownerUid)
-                .put(
-                        "owner_package",
-                        window.ownerPackage == null ? JSONObject.NULL : window.ownerPackage)
-                .put(
-                        "owner_provenance",
-                        ObserverPlatform.provenance(
-                                Build.VERSION.SDK_INT,
-                                "",
-                                "wm_windowstate_dump_not_shared_uid_inference"))
-                .put("occlusion", "unknown")
-                .put(
-                        "unknown_fields",
-                        new JSONArray()
-                                .put("frame")
-                                .put("z_order")
-                                .put("input_region")
-                                .put("owner_package"));
+    private static Object nullable(Object value) {
+        return value == null ? JSONObject.NULL : value;
+    }
+
+    /**
+     * The JSON of a window with its layer on its display, or null, and the window above that covers
+     * the whole display and takes touch, or null.
+     */
+    static JSONObject window(ViewServer.Window window, Integer layer, ViewServer.Window cover)
+            throws Exception {
+        JSONObject result =
+                new JSONObject()
+                        .put("id", window.hash)
+                        .put("title", window.title)
+                        .put("display_id", window.display)
+                        .put(
+                                "identity_basis",
+                                ObserverPlatform.provenance(
+                                        Build.VERSION.SDK_INT, "", "windowstate_identity_hash"))
+                        .put("source", "viewserver_legacy_dump")
+                        .put("package", nullable(window.ownerPackage))
+                        .put(
+                                "frame",
+                                window.frame == null
+                                        ? JSONObject.NULL
+                                        : new JSONArray(window.frame))
+                        .put("layer", nullable(layer))
+                        .put(
+                                "bounds",
+                                window.frame == null
+                                        ? JSONObject.NULL
+                                        : new JSONArray(window.frame))
+                        .put("type", nullable(window.type))
+                        .put("type_name", nullable(WindowTypeMetadata.name(window.type)))
+                        .put("wm_order", nullable(window.order))
+                        .put("wm_order_verified", window.order != null)
+                        .put("touchable", nullable(window.touchable))
+                        .put("visible", nullable(window.visible))
+                        .put("has_surface", nullable(window.hasSurface))
+                        .put("drawn", nullable(window.drawn))
+                        .put("view_visible", nullable(window.viewVisible))
+                        .put("obscured", nullable(window.obscured))
+                        .put("current_focus", nullable(window.currentFocus))
+                        .put("read_complete", false)
+                        .put("owner_uid", nullable(window.ownerUid))
+                        .put("owner_package", nullable(window.ownerPackage))
+                        .put(
+                                "owner_provenance",
+                                ObserverPlatform.provenance(
+                                        Build.VERSION.SDK_INT,
+                                        "",
+                                        "wm_windowstate_dump_not_shared_uid_inference"))
+                        .put("occlusion", "unknown")
+                        .put("unknown_fields", unknownFields(layer));
+
+        if (cover != null) {
+            result.put("occlusion", "covered_by_window").put("covered_by", cover.hash);
+        }
+
+        return result;
+    }
+
+    // The window fields that the WindowManager text dump does not prove.
+    private static JSONArray unknownFields(Integer layer) {
+        JSONArray unknown = new JSONArray().put("frame");
+
+        if (layer == null) {
+            unknown.put("z_order");
+        }
+
+        return unknown.put("input_region").put("owner_package");
     }
 
     static JSONObject node(

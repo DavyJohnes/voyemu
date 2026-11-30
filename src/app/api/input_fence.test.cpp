@@ -266,8 +266,8 @@ int main() try {
         rejects(request, o);
     }
     {
-        // Attached windows have no layer: the verified WindowManager order of one display, which
-        // lists windows from the top, places a covering window below or above the target.
+        // Without a layer the verified WindowManager order of one display, which lists windows
+        // from the top, places a covering window below or above the target.
         auto o = observation;
         auto &windows = o["screens"][0]["windows"];
         windows[0].update({{"layer", nullptr},

@@ -444,6 +444,65 @@ int main(int argc, char **argv) try {
         primary = saved;
     }
     {
+        // A limit cuts only its screen: the slot stays partial with partial_reason, and the
+        // stacking and WindowManager state of the attached windows reach the client unchanged.
+        const auto saved = primary;
+        auto cut = node;
+        cut.update({{"id", "4ebc658:android.widget.Switch@1a"}, {"window_id", "4ebc658"}});
+        const Json shade = {{"id", "4ebc658"},
+                            {"type", 2040},
+                            {"type_name", "NOTIFICATION_SHADE"},
+                            {"display_id", 0},
+                            {"layer", 3},
+                            {"wm_order", 0},
+                            {"wm_order_verified", true},
+                            {"visible", true},
+                            {"has_surface", true},
+                            {"drawn", true},
+                            {"view_visible", true},
+                            {"obscured", false},
+                            {"occlusion", "unknown"},
+                            {"read_complete", false},
+                            {"node_count", 1},
+                            {"partial_reason", "dump_limit"},
+                            {"bounds", {0, 0, 1920, 720}}};
+        auto covered = shade;
+        covered.update({{"id", "5dedd92"},
+                        {"type", 1},
+                        {"type_name", "BASE_APPLICATION"},
+                        {"layer", 2},
+                        {"wm_order", 1},
+                        {"occlusion", "covered_by_window"},
+                        {"covered_by", "4ebc658"},
+                        {"read_complete", true},
+                        {"node_count", 0}});
+        covered.erase("partial_reason");
+        primary.update({{"scope", "all_attached"},
+                        {"status", "partial"},
+                        {"complete", false},
+                        {"partial_reason", "dump_limit"},
+                        {"width", 1920},
+                        {"height", 720},
+                        {"windows", Json::array({shade, covered})},
+                        {"nodes", Json::array({cut})}});
+        auto read = request;
+        read["screens"] = {"primary"};
+        const auto observed = api.call(read).at("result");
+        const auto &slot = observed.at("multimedia")[0];
+        assert(observed.at("status") == "partial" && observed.at("complete") == false &&
+               slot.at("status") == "partial" && slot.at("partial_reason") == "dump_limit" &&
+               slot.at("nodes").size() == 1);
+        const auto &top = slot.at("windows")[0];
+        assert(top.at("layer") == 3 && top.at("type_name") == "NOTIFICATION_SHADE" &&
+               top.at("visible") == true && top.at("has_surface") == true &&
+               top.at("drawn") == true && top.at("obscured") == false &&
+               top.at("partial_reason") == "dump_limit" && top.at("node_count") == 1 &&
+               top.at("bounds") == Json({{"x", 0}, {"y", 0}, {"width", 1920}, {"height", 720}}));
+        assert(slot.at("windows")[1].at("occlusion") == "covered_by_window" &&
+               slot.at("windows")[1].at("covered_by") == "4ebc658");
+        primary = saved;
+    }
+    {
         auto read = request;
         read["screens"] = {"primary"};
         const auto saved = primary;

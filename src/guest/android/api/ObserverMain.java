@@ -562,6 +562,8 @@ public final class ObserverMain {
         int matchedCount;
         String dump;
         String partialReason;
+        // The node occlusion that the window being read implies, or null when it is unknown.
+        String occlusion;
 
         SurfaceRead(int slot, android.view.Display display, android.graphics.Point size) {
             this.slot = slot;
@@ -658,6 +660,7 @@ public final class ObserverMain {
 
         // Only the windows of this display count, and the topmost ones are read.
         java.util.Set<String> kept = WindowStack.topmost(own, MAX_WINDOWS);
+        java.util.Map<String, Integer> layers = WindowStack.layers(own);
 
         for (ViewServer.Window window : scope.windows.values()) {
             check(true, "deadline");
@@ -678,8 +681,10 @@ public final class ObserverMain {
                 continue;
             }
 
-            JSONObject w = AttachedJson.window(window);
+            ViewServer.Window cover = WindowStack.cover(window, own, read.size.x, read.size.y);
+            JSONObject w = AttachedJson.window(window, layers.get(window.hash), cover);
             outputWindows.put(w);
+            read.occlusion = nodeOcclusion(window, cover);
 
             if (read.elements.length() >= MAX_NODES) {
                 w.put("read_complete", false)
@@ -712,6 +717,15 @@ public final class ObserverMain {
                 failures.put(windowReadFailure(error, window, windowReadStarted, read.dump));
             }
         }
+    }
+
+    // The occlusion of the nodes of a window, or null when it is unknown.
+    private static String nodeOcclusion(ViewServer.Window window, ViewServer.Window cover) {
+        if (cover != null) {
+            return "covered_by_window";
+        }
+
+        return Boolean.FALSE.equals(window.visible) ? "window_hidden" : null;
     }
 
     private static JSONObject attachedSurfaceResult(
@@ -919,8 +933,7 @@ public final class ObserverMain {
             n.put("geometry_basis", "unknown_transform_or_missing_required_property");
         }
 
-        JSONArray unknown =
-                new JSONArray().put("touchability").put("occlusion").put("animation_matrix");
+        JSONArray unknown = occlusion(n, read).put("animation_matrix");
 
         if (screen == null) {
             unknown.put("screen_bounds");
@@ -993,15 +1006,30 @@ public final class ObserverMain {
                     .put("visible_to_user_basis", "own_view_visibility_only");
         }
 
+        // A node under a window that covers the display, or in a hidden window, takes no tap.
         n.put(
                 "actionable_candidate",
                 screen != null
+                        && read.occlusion == null
                         && "VISIBLE".equals(visibility)
                         && Boolean.TRUE.equals(enabled)
                         && Boolean.TRUE.equals(clickable)
                         && Geometry.actionable(true, true, true, read.clip(screen)));
 
         return visibility;
+    }
+
+    // Puts the occlusion that the window implies and returns the unknown fields it leaves.
+    private static JSONArray occlusion(JSONObject n, SurfaceRead read) throws Exception {
+        JSONArray unknown = new JSONArray().put("touchability");
+
+        if (read.occlusion == null) {
+            return unknown.put("occlusion");
+        }
+
+        n.put("occlusion", read.occlusion);
+
+        return unknown;
     }
 
     private static JSONObject snapshot(JSONObject request) throws Exception {
