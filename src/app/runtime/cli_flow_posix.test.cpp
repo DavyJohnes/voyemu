@@ -34,6 +34,16 @@ bool owner_only_file(const std::filesystem::path &path) {
            (status.st_mode & 0777) == 0600;
 }
 
+void remove_fixture_tree(const std::filesystem::path &path) {
+    std::filesystem::remove_all(path);
+}
+
+SharedReader::SharedReader(const std::filesystem::path &) {
+    throw std::logic_error("the shared reader is a Windows fixture");
+}
+
+SharedReader::~SharedReader() = default;
+
 ProcessExit::ProcessExit(std::int64_t) {
     throw std::logic_error("the process exit wait is a Windows fixture");
 }

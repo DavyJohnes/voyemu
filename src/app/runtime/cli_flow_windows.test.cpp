@@ -1,5 +1,6 @@
 #include "cli_flow_test_host.hpp"
 #include "model.hpp"
+#include "os/fs.hpp"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <winsock2.h>
@@ -123,6 +124,66 @@ std::vector<std::string> process_arguments(std::int64_t) {
 
 bool owner_only_file(const std::filesystem::path &) {
     throw std::logic_error("file modes are a POSIX fixture");
+}
+
+void remove_fixture_tree(const std::filesystem::path &path) {
+    const auto status = std::filesystem::symlink_status(path);
+
+    if (!std::filesystem::exists(status)) {
+        return;
+    }
+
+    if (std::filesystem::is_directory(status)) {
+        for (const auto &entry : std::filesystem::directory_iterator(path)) {
+            remove_fixture_tree(entry.path());
+        }
+    }
+
+    const auto fail = [&](DWORD error) {
+        throw std::filesystem::filesystem_error(
+                "remove_fixture_tree", path,
+                std::error_code(static_cast<int>(error), std::system_category()));
+    };
+    const HANDLE file = CreateFileW(
+            os::win32_file_path(path).c_str(), DELETE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+
+    if (file == INVALID_HANDLE_VALUE) {
+        fail(GetLastError());
+    }
+
+    FILE_DISPOSITION_INFO_EX posix{FILE_DISPOSITION_FLAG_DELETE |
+                                   FILE_DISPOSITION_FLAG_POSIX_SEMANTICS |
+                                   FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE};
+    bool deleted = SetFileInformationByHandle(file, FileDispositionInfoEx, &posix, sizeof(posix));
+    DWORD error = deleted ? ERROR_SUCCESS : GetLastError();
+
+    // A file system without POSIX deletion, such as FAT, has only the default semantics.
+    if (!deleted && (error == ERROR_INVALID_PARAMETER || error == ERROR_NOT_SUPPORTED ||
+                     error == ERROR_INVALID_FUNCTION)) {
+        FILE_DISPOSITION_INFO legacy{TRUE};
+        deleted = SetFileInformationByHandle(file, FileDispositionInfo, &legacy, sizeof(legacy));
+        error = deleted ? ERROR_SUCCESS : GetLastError();
+    }
+
+    CloseHandle(file);
+
+    if (!deleted) {
+        fail(error);
+    }
+}
+
+SharedReader::SharedReader(const std::filesystem::path &path)
+    : handle_(reinterpret_cast<std::intptr_t>(
+              CreateFileW(os::win32_file_path(path).c_str(), GENERIC_READ,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr))) {
+    require(reinterpret_cast<HANDLE>(handle_) != INVALID_HANDLE_VALUE, "open shared reader");
+}
+
+SharedReader::~SharedReader() {
+    CloseHandle(reinterpret_cast<HANDLE>(handle_));
 }
 
 ProcessExit::ProcessExit(std::int64_t pid)

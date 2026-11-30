@@ -28,6 +28,26 @@ std::vector<std::string> process_arguments(std::int64_t pid);
 // only.
 bool owner_only_file(const std::filesystem::path &path);
 
+// Removes path and everything under it without following links, like std::filesystem::remove_all.
+// On Windows a file deleted with the default semantics keeps its name while another process, such
+// as a malware scanner or an indexer reading a file that was just written or run, still holds it
+// open, and its directory then cannot be removed; this removal takes names away at once, as POSIX
+// unlink does.
+void remove_fixture_tree(const std::filesystem::path &path);
+
+// Holds path open for reading with every sharing mode until destroyed, as a malware scanner or an
+// indexer does; Windows only.
+class SharedReader {
+public:
+    explicit SharedReader(const std::filesystem::path &path);
+    ~SharedReader();
+    SharedReader(const SharedReader &) = delete;
+    SharedReader &operator=(const SharedReader &) = delete;
+
+private:
+    std::intptr_t handle_ = 0;
+};
+
 // A process opened by pid for waiting on its exit, which a later process with a reused pid cannot
 // pass for; Windows only.
 class ProcessExit {

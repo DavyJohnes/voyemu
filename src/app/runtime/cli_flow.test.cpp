@@ -612,7 +612,7 @@ int main(int argc, char **argv) try {
 
             require(denied, "linked machine directory accepted");
             std::filesystem::remove(linked);
-            std::filesystem::remove_all(root / "outside machines");
+            remove_fixture_tree(root / "outside machines");
             require(help.output.find("fetch PROFILE --source=FILE") != std::string::npos &&
                             help.output.find("fetch PROFILE --source=adb --serial SERIAL") !=
                                     std::string::npos &&
@@ -725,7 +725,21 @@ int main(int argc, char **argv) try {
             require(imported.exit_code == 0 && sha256_file(original) == sha256_bytes(package) &&
                             std::filesystem::is_empty(machines),
                     "valid directory source did not retain the original: " + imported.output);
-            std::filesystem::remove_all(root);
+
+            if (os::host_windows) {
+                // A scanner reading a just written file must not keep its directory in place.
+                const auto scanned = root / "scanned";
+                ensure_private_directory(scanned);
+                write_private_json(scanned / "file.json", Json::object());
+                {
+                    const SharedReader scanner(scanned / "file.json");
+                    remove_fixture_tree(scanned);
+                    require(!std::filesystem::exists(scanned),
+                            "a shared reader kept a removed fixture directory");
+                }
+            }
+
+            remove_fixture_tree(root);
             std::cout
                     << "CLI fetch source argument scope passed; no guest or dependency operation\n";
 
@@ -1087,7 +1101,7 @@ int main(int argc, char **argv) try {
                 session.stop();
                 require(tcp_port_free(port) && tcp_port_free(port + 1),
                         "warm reboot fixture left owned SDK listeners");
-                std::filesystem::remove_all(root);
+                remove_fixture_tree(root);
 
                 return 0;
             }
@@ -1119,7 +1133,7 @@ int main(int argc, char **argv) try {
             session.stop();
             require(tcp_port_free(port) && tcp_port_free(port + 1),
                     "preflight fixture left owned SDK listeners");
-            std::filesystem::remove_all(root);
+            remove_fixture_tree(root);
             std::cout
                     << "Android initial reboot identity failure preserves observer lease and owned generation\n";
 
@@ -1133,7 +1147,7 @@ int main(int argc, char **argv) try {
         if (api_first_bind || check_portable) {
             // These flows check a POSIX-prepared machine and its Wine alias; Windows skips them.
             if (os::host_windows) {
-                std::filesystem::remove_all(root);
+                remove_fixture_tree(root);
 
                 return 77;
             }
@@ -1515,7 +1529,7 @@ int main(int argc, char **argv) try {
                         "check accepted a changed kernel at the new path: " + bad_kernel.output);
                 require(snapshot() == before_bad_check,
                         "failed check rewrote the moved installation");
-                std::filesystem::remove_all(root);
+                remove_fixture_tree(root);
                 std::cout
                         << "Portable check and public start/stop handle an exact Wine alias without changing guest data\n";
 
@@ -1575,7 +1589,7 @@ int main(int argc, char **argv) try {
                     require(tcp_port_free(port) && tcp_port_free(port + 1),
                             "secondary display fixture left owned SDK listeners");
                     require_disks();
-                    std::filesystem::remove_all(root);
+                    remove_fixture_tree(root);
 
                     return 0;
                 }
@@ -1717,7 +1731,7 @@ int main(int argc, char **argv) try {
                                         probe.value("family", 0) == AF_INET6 &&
                                         (stop_port_listening ? connected : bound || darwin_bound),
                                 "missing or wrong IPv6 ADB stop release probe");
-                        std::filesystem::remove_all(root);
+                        remove_fixture_tree(root);
                         std::cout << "Stopped SDK report preserves the failed "
                                      "probe and API receipt\n";
 
@@ -1937,7 +1951,7 @@ int main(int argc, char **argv) try {
                 require(tcp_port_free(port) && tcp_port_free(port + 1),
                         "canonical API/public stop left owned SDK listeners");
                 require_disks();
-                std::filesystem::remove_all(root);
+                remove_fixture_tree(root);
                 std::cout
                         << (warm_reboot
                                     ? "Warm reboot advanced the owned SDK generation and recorded the terminal request\n"
@@ -1992,7 +2006,7 @@ int main(int argc, char **argv) try {
             require(!read_private_json(directory / "runtime.json")["deliveries"]["qnx"]["cleanup"]
                              .contains("error"),
                     "runtime QMP cleanup rejected its own expanded path");
-            std::filesystem::remove_all(root);
+            remove_fixture_tree(root);
             std::cout
                     << "runtime placeholder shared by launch, control and strict QMP cleanup passed\n";
 
@@ -2073,7 +2087,7 @@ int main(int argc, char **argv) try {
 
             require(labeled, "invalid trace value lost its error code");
             boot_trace_value.reset();
-            std::filesystem::remove_all(root);
+            remove_fixture_tree(root);
             std::cout << "public CLI boot trace inheritance/default/invalid-spawn guards passed\n";
 
             return 0;
@@ -2349,7 +2363,7 @@ int main(int argc, char **argv) try {
                         "Free background native frontend must preserve focus");
             }
 
-            std::filesystem::remove_all(root);
+            remove_fixture_tree(root);
             std::cout
                     << "Session native presentation and headless automation audio contracts passed\n";
 
@@ -2511,7 +2525,7 @@ int main(int argc, char **argv) try {
                 require(disabled_shutdown["identity_verified"] == true &&
                                 disabled_shutdown["owned_clean_exit"] == true,
                         "early no-cluster stop did not establish its owned SDK identity and exit cleanly");
-                std::filesystem::remove_all(root);
+                remove_fixture_tree(root);
                 std::cout << "Public CLI cluster default, scope, deadline and opt-out passed\n";
 
                 return 0;
@@ -2559,7 +2573,7 @@ int main(int argc, char **argv) try {
                 require(terminal.value("stopped", false) && tcp_port_free(port) &&
                                 tcp_port_free(port + 1),
                         "startup cancellation left owned SDK listeners");
-                std::filesystem::remove_all(root);
+                remove_fixture_tree(root);
                 std::cout << "Session immediate startup cancellation and owned cleanup passed\n";
 
                 return 0;
@@ -2662,7 +2676,7 @@ int main(int argc, char **argv) try {
                     "a profile without QNX acquired a phantom cluster panel");
             require(tcp_port_free(port) && tcp_port_free(port + 1),
                     "lifecycle fixture left owned SDK listeners");
-            std::filesystem::remove_all(root);
+            remove_fixture_tree(root);
             std::cout
                     << "Session frontend, multimedia and cluster lifecycle with owned cleanup passed\n";
 
@@ -3676,7 +3690,7 @@ int main(int argc, char **argv) try {
 
             require(failed == 1 && success > 0 && labeled >= failed + success,
                     "actual guarded boot observation outcomes missing");
-            std::filesystem::remove_all(root);
+            remove_fixture_tree(root);
             std::cout
                     << "actual boot observation failure/success DEBUG scalars and payload exclusion passed\n";
 
@@ -3869,7 +3883,7 @@ int main(int argc, char **argv) try {
             require(count() == final_count, "stopped lifecycle reissued identity probes");
             require(tcp_port_free(port) && tcp_port_free(port + 1),
                     "identity fixture left owned listeners");
-            std::filesystem::remove_all(root);
+            remove_fixture_tree(root);
             std::cout
                     << "bootstrap/recovery one-stream backpressure, status responsiveness and owned stop passed; no VM\n";
 
@@ -4005,7 +4019,7 @@ int main(int argc, char **argv) try {
 
             require(stopped.value("stopped", false) && !holder.alive(),
                     "ordinary stop returned before its post-supervisor descendant released resources");
-            std::filesystem::remove_all(root);
+            remove_fixture_tree(root);
             std::cout
                     << "ordinary orphan stop, stale endpoint retirement and next start passed; no VM\n";
 
@@ -4171,7 +4185,7 @@ int main(int argc, char **argv) try {
                             !android.at("quickboot").at("checkpoint_saved").get<bool>() &&
                             tcp_port_free(port) && tcp_port_free(port + 1),
                     "offline adbd stop used guest authority or leaked owned listeners");
-            std::filesystem::remove_all(root);
+            remove_fixture_tree(root);
             std::cout << "Lost adbd transport fails closed and retains host-only cleanup\n";
 
             return 0;
@@ -4392,7 +4406,7 @@ int main(int argc, char **argv) try {
                     "concurrent wheel phases left held input");
             require(!supervisor || supervisor->exited_within(std::chrono::milliseconds(5000)),
                     "control fixture supervisor did not release its files");
-            std::filesystem::remove_all(root);
+            remove_fixture_tree(root);
             std::cout
                     << "bounded ADB leaves input/status/wheel responsive; captured state and lifecycle remain guarded\n";
 
@@ -4677,7 +4691,7 @@ int main(int argc, char **argv) try {
             require(read_private_json(root / ".local/machines" / qinggan09_profile() / "android" /
                                       "voyemu-quickboot.json")["state"] == "in_use",
                     "unowned restore produced a clean checkpoint");
-            std::filesystem::remove_all(root);
+            remove_fixture_tree(root);
             std::cout << "cached nonce rejected without current retained SDK listener ownership\n";
 
             return 0;
@@ -5386,7 +5400,7 @@ int main(int argc, char **argv) try {
                     "resume changed saved scenario");
         }
 
-        std::filesystem::remove_all(root);
+        remove_fixture_tree(root);
         std::cout
                 << "real CLI default/read-only/start/stop/restart/window-exit with owned compiled fixtures passed\n";
 
