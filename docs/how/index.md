@@ -17,6 +17,7 @@ This section explains the concepts behind Voyemu: what a profile and a machine a
 - [Vehicle model and CAN](vehicle.md) — simulated vehicle values and CAN observations.
 - [Camera and DVR](camera.md) — the Camera and DVR tiles with a virtual camera.
 - [USB drive](usb-drive.md) — a virtual USB drive with test media for Music, Video and Gallery.
+- [OEM cloud services](cloud.md) — the guest network, what OEM cloud applications cannot do and the TBox, which is not emulated yet.
 - [The window](window.md) — screens, steering wheel and vehicle controls.
 
 ## Automation and diagnostics
