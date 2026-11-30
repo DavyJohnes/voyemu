@@ -279,9 +279,26 @@ Json Session::handle(const Json &operation) {
                 const auto deadline =
                         received + std::chrono::milliseconds(operation.value("timeout_ms", 20000));
                 const auto generation = android_generation_;
-                auto state = usb_drive_volume_state(deadline);
+                std::optional<std::string> state;
+                // The drive is already plugged. A probe that the rest of the request bound cannot
+                // hold, such as a framed Windows probe with its two identity fences, ends the
+                // observation with the last state instead of failing the completed plug.
+                const auto observe = [&] {
+                    try {
+                        state = usb_drive_volume_state(deadline);
 
-                while ((attached ? state != "mounted" : state.has_value()) &&
+                        return true;
+                    } catch (const VoyemuError &error) {
+                        if (error.code() != "ANDROID_STARTUP_DEADLINE") {
+                            throw;
+                        }
+
+                        return false;
+                    }
+                };
+                bool observing = observe();
+
+                while (observing && (attached ? state != "mounted" : state.has_value()) &&
                        std::chrono::steady_clock::now() + std::chrono::milliseconds(250) <
                                deadline) {
                     lock.unlock();
@@ -293,7 +310,7 @@ Json Session::handle(const Json &operation) {
                                           "multimedia restarted while the volume was awaited");
                     }
 
-                    state = usb_drive_volume_state(deadline);
+                    observing = observe();
                 }
 
                 reply["ok"] = true;

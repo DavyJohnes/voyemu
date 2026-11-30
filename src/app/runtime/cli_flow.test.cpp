@@ -1772,6 +1772,20 @@ int main(int argc, char **argv) try {
                         }
 
                         require(image, "the machine has no generated USB drive image");
+                        // A volume that never mounts exhausts the request bound while it is
+                        // awaited. The completed plug is still the receipt; the last observed state
+                        // is reported instead of a refused guest probe.
+                        { std::ofstream(root / "usb-volume-state") << "checking\n"; }
+                        const auto checking = operation("multimedia.usb.attach",
+                                                        {{"timeout_ms", 4000}});
+                        require(checking.at("attached") == true && checking.at("changed") == true &&
+                                        (checking.at("volume").is_null() ||
+                                         checking.at("volume") == Json{{"uuid", "2026-1122"},
+                                                                       {"state", "checking"}}),
+                                "USB attach with an unmounted volume differs: " + checking.dump());
+                        std::filesystem::remove(root / "usb-volume-state");
+                        require(operation("multimedia.usb.detach").at("changed") == true,
+                                "USB drive with an unmounted volume was not detached");
                     } else {
                         const auto initial = json({"status"});
                         const auto pid = initial.at("android_pid");

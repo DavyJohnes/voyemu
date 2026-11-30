@@ -640,8 +640,15 @@ int fixture_main(int argc, char **argv) {
 
             if (argc == 7 && std::string(argv[3]) == "shell" && std::string(argv[4]) == "sm" &&
                 std::string(argv[5]) == "list-volumes" && std::string(argv[6]) == "public") {
+                // A test may hold the guest volume in a state that never becomes mounted.
                 if (std::filesystem::exists(root / "usb-drive-attached")) {
-                    std::cout << "public:8,1 mounted 2026-1122\n";
+                    std::string state = "mounted";
+
+                    if (std::ifstream held(root / "usb-volume-state"); held) {
+                        std::getline(held, state);
+                    }
+
+                    std::cout << "public:8,1 " << state << " 2026-1122\n";
                 }
 
                 return 0;
