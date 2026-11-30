@@ -297,5 +297,23 @@
         "path": "/system/fonts/Roboto-Bold.ttf"
       }
     }
-  ]
+  ],
+  "qnx": {
+    "host": "172.16.100.22",
+    "port": 8000,
+    "images": [
+      {
+        "file": "hyp_la.img",
+        "vehiclePath": "/dev/disk/hyp_a"
+      },
+      {
+        "file": "ifs2_la.img",
+        "vehiclePath": "/dev/disk/ifs2_a"
+      },
+      {
+        "file": "system_la.img",
+        "vehiclePath": "/dev/disk/system_a"
+      }
+    ]
+  }
 }

@@ -7,6 +7,7 @@
 #include "passion_wheel.hpp"
 #include "process.hpp"
 #include "qinggan11_startup.hpp"
+#include "qnx_interguest_contract.hpp"
 #include "selinux_patch.hpp"
 #include <algorithm>
 #include <array>
@@ -727,9 +728,23 @@ static void verify_startup_volume_patch_plan() {
     check(rejected(wrong_api), "startup volume requires API 30");
 }
 
+static Json read_json(const std::filesystem::path &file) {
+    std::ifstream source(file);
+    Json value;
+
+    source >> value;
+
+    return value;
+}
+
 // The capture helper refuses a capture.json that names another profile, so each manifest names
-// the profile of its directory.
+// the profile of its directory. Every Free head unit on the 8155 board serves its cluster
+// partitions through qconn at the cluster address that the machine reproduces, so each of their
+// manifests declares that endpoint and the images of its cluster.
 static void verify_capture_manifests(const std::filesystem::path &profiles) {
+    const auto contract = qnx_interguest_contract();
+    std::size_t endpoints = 0;
+
     for (const auto &entry : std::filesystem::directory_iterator(profiles)) {
         const auto file = entry.path() / "capture.json";
 
@@ -737,12 +752,53 @@ static void verify_capture_manifests(const std::filesystem::path &profiles) {
             continue;
         }
 
-        std::ifstream source(file);
-        Json capture;
-        source >> capture;
+        const auto capture = read_json(file);
         check(capture.at("profile") == entry.path().filename().string(),
               "capture.json names the profile of its directory");
+        const auto definition = read_json(entry.path() / "profile.json");
+        const auto platform = definition.value("platform", std::string{});
+        const bool qconn = (platform == "qinggan09" || platform == "qinggan11") &&
+                           definition.value("board", std::string{}) == "8155";
+        check(capture.contains("qnx") == qconn,
+              "exactly the Free 8155 head units declare a qconn capture of their cluster");
+
+        if (!qconn) {
+            continue;
+        }
+
+        const auto &qnx = capture.at("qnx");
+        check(qnx.at("host") == contract.at("address") &&
+                      qnx.at("port") == contract.at("qconn_port"),
+              "the qconn capture endpoint is the cluster address of the Free head unit");
+        std::set<std::string> images;
+
+        for (const auto &image : qnx.at("images")) {
+            images.insert(image.at("file").get<std::string>());
+        }
+
+        const auto cluster = entry.path() / "profile-qnx.json";
+
+        if (std::filesystem::is_regular_file(cluster)) {
+            const auto declared = read_json(cluster);
+            std::set<std::string> originals;
+
+            for (const auto &[name, original] : declared.at("originals").items()) {
+                originals.insert(name);
+            }
+
+            check(images == originals,
+                  "a capture reads exactly the cluster originals that the profile pins");
+        } else {
+            for (const auto &image : qnx.at("images")) {
+                check(image.contains("vehiclePath"),
+                      "a profile without a cluster captures every image from the vehicle");
+            }
+        }
+
+        ++endpoints;
     }
+
+    check(endpoints > 0, "the source profiles hold a qconn capture");
 }
 
 int main(int argc, char **argv) {

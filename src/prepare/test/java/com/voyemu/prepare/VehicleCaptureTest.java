@@ -61,7 +61,32 @@ public final class VehicleCaptureTest {
                                         "ifs2_recovery"))));
     }
 
+    /** Every source manifest that declares a cluster capture passes the guards of the helper. */
+    static void sourceManifests(Path root) throws Exception {
+        int captures = 0;
+
+        try (var entries = Files.list(root.resolve("profiles"))) {
+            for (Path directory : entries.sorted().toList()) {
+                Path capture = directory.resolve("capture.json");
+
+                if (!Files.isRegularFile(capture)) {
+                    continue;
+                }
+
+                var manifest = Json.object(Json.parse(Files.readString(capture)));
+
+                if (manifest.containsKey("qnx")) {
+                    VehicleCaptureMain.validate(manifest, directory.getFileName().toString());
+                    captures++;
+                }
+            }
+        }
+
+        check(captures > 0, "no source manifest declares a cluster capture");
+    }
+
     public static void main(String[] args) throws Exception {
+        sourceManifests(Path.of(args[0]));
         var valid = spec("fixture-a11");
 
         VehicleCaptureMain.validate(valid, "fixture-a11");
