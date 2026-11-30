@@ -408,7 +408,7 @@ int main(int argc, char **argv) try {
         // Latency flows keep control pipe accept and lock-wait records in retained diagnostics.
         spec.environment["VOYEMU_LOG_LEVEL"] = (timings || boot_observation || control_latency ||
                                                 state_flow || slow_startup || clock_observation ||
-                                                root_restart)
+                                                root_restart || identity_backpressure)
                                                        ? "debug"
                                                        : "info";
 
@@ -3707,8 +3707,11 @@ int main(int argc, char **argv) try {
             auto rpc = [&](const char *op) {
                 const auto begin = std::chrono::steady_clock::now();
                 auto value = request(active.at("endpoint").get<std::string>(), {{"op", op}}, 1000);
-                require(std::chrono::steady_clock::now() - begin < std::chrono::milliseconds(500),
-                        "pending identity blocked status");
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - begin);
+                require(elapsed < std::chrono::milliseconds(500),
+                        "pending identity blocked status in phase " + std::to_string(phase) +
+                                " for " + std::to_string(elapsed.count()) + " ms");
 
                 return value;
             };
