@@ -408,7 +408,7 @@ int main(int argc, char **argv) try {
         // Latency flows keep control pipe accept and lock-wait records in retained diagnostics.
         spec.environment["VOYEMU_LOG_LEVEL"] = (timings || boot_observation || control_latency ||
                                                 state_flow || slow_startup || clock_observation ||
-                                                root_restart || identity_backpressure)
+                                                clock_flow || root_restart || identity_backpressure)
                                                        ? "debug"
                                                        : "info";
 
@@ -5185,13 +5185,14 @@ int main(int argc, char **argv) try {
             require(fourth_id != third_id, "restart command reused control epoch");
             auto restart_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             bool restart_ready = false;
+            std::string restart_status;
 
             while (std::chrono::steady_clock::now() < restart_deadline) {
                 auto status = request(fourth.at("endpoint").get<std::string>(),
                                       {{"op", "status"}, {"session_id", fourth_id}}, 10000);
+                restart_status = status["deliveries"]["android"].value("status", std::string{});
 
-                if (status["deliveries"]["android"].value("status", std::string{}) ==
-                    "guest_acknowledged") {
+                if (restart_status == "guest_acknowledged") {
                     require(status["deliveries"]["android"]["quickboot"]["mode"] == "restored",
                             "restart command failed to use clean saved checkpoint");
                     restart_ready = true;
@@ -5201,9 +5202,9 @@ int main(int argc, char **argv) try {
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
 
-            require(restart_ready &&
-                            read_private_json(root / "provider-session.json")["session_id"] ==
-                                    fourth_id,
+            require(restart_ready,
+                    "restarted guest was not acknowledged; last Android status " + restart_status);
+            require(read_private_json(root / "provider-session.json")["session_id"] == fourth_id,
                     "restart command lacks fresh protected session");
             json({"stop"});
         }
