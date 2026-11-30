@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.29)
-# Runs every *Test class of one guest Java unit on the host JVM.
+# Runs every *Test class of one guest Java unit on the host JVM with the repository root as its argument.
 # UNIT=android-api compiles src/guest/android/api against the pinned android.jar; the tested classes
 # never call its stubs. UNIT=view-observation compiles the A9 view-observation component with the JVM
 # Android doubles in its host-tests directory. UNIT=passion-mcu compiles the MCU patch classes
@@ -64,7 +64,7 @@ foreach(TEST IN LISTS TESTS)
     string(REGEX MATCH "^package ([a-z.]+)" PACKAGE "${PACKAGE}")
     set(PACKAGE "${CMAKE_MATCH_1}")
     get_filename_component(NAME "${TEST}" NAME_WE)
-    execute_process(COMMAND "${JAVA}" -ea -Xmx256m -cp "${CLASSPATH}" "${PACKAGE}.${NAME}"
+    execute_process(COMMAND "${JAVA}" -ea -Xmx256m -cp "${CLASSPATH}" "${PACKAGE}.${NAME}" "${ROOT}"
         TIMEOUT 60 RESULT_VARIABLE RESULT OUTPUT_VARIABLE OUTPUT ERROR_VARIABLE ERROR)
     if(RESULT EQUAL 0)
         message(STATUS "${NAME}: ${OUTPUT}")

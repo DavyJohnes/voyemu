@@ -7,6 +7,10 @@ import java.util.Map;
 
 /** API28 legacy DUMP grammar: lengths count decoded UTF16 units, not bytes. */
 final class ViewDump {
+    private static final java.util.regex.Pattern KEY =
+            java.util.regex.Pattern.compile(
+                    "[A-Za-z0-9_:()./]([A-Za-z0-9_:()./ ]*[A-Za-z0-9_:()./])?");
+
     static final class Node {
         final String identity, parent;
         final Map<String, String> properties;
@@ -18,10 +22,27 @@ final class ViewDump {
         }
     }
 
+    /**
+     * A dump that more bytes could still complete: it ends before DONE or inside a value whose
+     * length runs past the end. Any other grammar error is final.
+     */
+    static final class Incomplete extends IllegalArgumentException {
+        private static final long serialVersionUID = 1L;
+
+        Incomplete(String reason) {
+            super(reason);
+        }
+    }
+
     static boolean terminal(String tail) {
         return tail.endsWith("\nDONE.\n") || tail.endsWith("\nDONE\n");
     }
 
+    /**
+     * Returns the dump once its terminal framing parses, or null while more bytes could still
+     * complete it. A terminated dump that breaks the grammar throws at once, so its read fails
+     * without waiting for the socket timeout.
+     */
     static String complete(byte[] bytes) throws java.nio.charset.CharacterCodingException {
         // Check only terminal framing here; parse still validates UTF16 lengths,
         // hierarchy identity, and the exact optional WindowManager envelope.
@@ -49,7 +70,7 @@ final class ViewDump {
             parse(dump);
 
             return dump;
-        } catch (IllegalArgumentException incomplete) {
+        } catch (Incomplete incomplete) {
             return null;
         }
     }
@@ -81,7 +102,7 @@ final class ViewDump {
         String tail = dump.substring(offset).trim();
 
         if (!done || nodes.isEmpty() || (!tail.isEmpty() && !"DONE".equals(tail))) {
-            throw new IllegalArgumentException("dump_incomplete");
+            throw new Incomplete("dump_incomplete");
         }
 
         return nodes;
@@ -169,7 +190,9 @@ final class ViewDump {
 
         String key = dump.substring(offset, equals);
 
-        if (!key.matches("[A-Za-z0-9_:()./]+")) {
+        // Values are length-prefixed, so a key may hold spaces: Launcher3 BubbleTextView exports
+        // "notification dot:color". A key still starts and ends with a visible character.
+        if (!KEY.matcher(key).matches()) {
             throw new IllegalArgumentException("dump_property");
         }
 
@@ -181,8 +204,12 @@ final class ViewDump {
             throw new IllegalArgumentException("dump_length");
         }
 
-        if (length < 0 || length > 16384 || length > dump.length() - comma - 1) {
+        if (length < 0 || length > 16384) {
             throw new IllegalArgumentException("dump_length");
+        }
+
+        if (length > dump.length() - comma - 1) {
+            throw new Incomplete("dump_length");
         }
 
         String value = dump.substring(comma + 1, comma + 1 + length);
