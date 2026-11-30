@@ -727,6 +727,24 @@ static void verify_startup_volume_patch_plan() {
     check(rejected(wrong_api), "startup volume requires API 30");
 }
 
+// The capture helper refuses a capture.json that names another profile, so each manifest names
+// the profile of its directory.
+static void verify_capture_manifests(const std::filesystem::path &profiles) {
+    for (const auto &entry : std::filesystem::directory_iterator(profiles)) {
+        const auto file = entry.path() / "capture.json";
+
+        if (!std::filesystem::is_regular_file(file)) {
+            continue;
+        }
+
+        std::ifstream source(file);
+        Json capture;
+        source >> capture;
+        check(capture.at("profile") == entry.path().filename().string(),
+              "capture.json names the profile of its directory");
+    }
+}
+
 int main(int argc, char **argv) {
     try {
         verify_profile_pair_unit();
@@ -751,6 +769,7 @@ int main(int argc, char **argv) {
 
         if (argc == 2) {
             verify_qinggan11_view_graph(argv[1]);
+            verify_capture_manifests(argv[1]);
         }
 
         check(argc == 2, "profile source root required");

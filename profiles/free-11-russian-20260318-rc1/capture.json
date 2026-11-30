@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "profile": "free-11-chinese-20260731-7.3.1",
+  "profile": "free-11-russian-20260318-rc1",
   "android": [
     {
       "name": "Launcher",
@@ -101,14 +101,6 @@
       }
     },
     {
-      "name": "theme",
-      "file": "theme/defaulttheme",
-      "type": "tree",
-      "source": {
-        "path": "/resc/defaulttheme"
-      }
-    },
-    {
       "name": "KeyManagerService",
       "file": "KeyManagerService.apk",
       "source": {
@@ -148,13 +140,6 @@
       "file": "QGMedia.apk",
       "source": {
         "package": "com.qinggan.media"
-      }
-    },
-    {
-      "name": "Navi",
-      "file": "Navi.apk",
-      "source": {
-        "package": "com.baidu.naviauto"
       }
     },
     {
