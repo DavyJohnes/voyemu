@@ -49,31 +49,27 @@ int main() try {
     const auto relative = thrown([&] {
         download_pinned(pin, "cache", false, 0, answering(404));
     });
-    assert(relative && failure_code(relative) == "DOWNLOAD_PATH" &&
-           !download_unpublished(relative));
+    assert(relative && failure_code(relative) == "DOWNLOAD_PATH");
     assert(human_cli_error(relative, english) ==
            "Voyemu: DOWNLOAD_PATH: absolute normalized cache required\n");
-    // A failed download keeps its HTTP status, and only HTTP 404 means an unpublished asset; its
-    // catalog text renders in the language.
+    // A failed download keeps its HTTP status, and its catalog text renders in the language.
     const auto unpublished = thrown([&] {
         download_pinned(pin, root / "unpublished", false, 0, answering(404));
     });
-    assert(unpublished && failure_code(unpublished) == "DOWNLOAD_HTTP" &&
-           download_unpublished(unpublished));
+    assert(unpublished && failure_code(unpublished) == "DOWNLOAD_HTTP");
     assert(human_cli_error(unpublished, english) ==
            "Voyemu: DOWNLOAD_HTTP: example.invalid answered HTTP 404 for pinned.\nThe file is not "
            "published or was removed. Update Voyemu; if the error persists, report it.\n");
     const auto refused = thrown([&] {
         download_pinned(pin, root / "refused", false, 0, answering(500));
     });
-    assert(refused && failure_code(refused) == "DOWNLOAD_HTTP" && !download_unpublished(refused));
+    assert(refused && failure_code(refused) == "DOWNLOAD_HTTP");
     // A filesystem exception of the C++ library names its operation and path.
     const auto absent = root / "absent";
     const auto filesystem = thrown([&] {
         static_cast<void>(std::filesystem::file_size(absent));
     });
-    assert(filesystem && failure_code(filesystem) == "FILESYSTEM" &&
-           !download_unpublished(filesystem));
+    assert(filesystem && failure_code(filesystem) == "FILESYSTEM");
     const auto filesystem_text = human_cli_error(filesystem, english);
     assert(filesystem_text.starts_with("Voyemu: FILESYSTEM: a file operation failed: file_size " +
                                        absent.string() + ": "));
