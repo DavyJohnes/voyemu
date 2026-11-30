@@ -68,6 +68,7 @@ inline std::string cli_help(cli::Language language = cli::Language::english) {
     note("help.subsystems_note", "  ");
     heading("help.launch");
     entries({{"--network=yes|no", "help.network", {}},
+             {"--microphone=yes|no", "help.microphone", {}},
              {"--verbose", "help.verbose", {}},
              {"--background", "help.background", {}},
              {"--resume", "help.resume", {}},

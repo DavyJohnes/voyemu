@@ -386,6 +386,12 @@ int supervise(Arguments args, const std::filesystem::path &current_program) {
             android_spec["network"] = voyemu::android_network_contract();
         }
 
+        // --microphone=yes opens the default host input for this session only; the canonical
+        // launch specification never records it.
+        if (args.microphone) {
+            android_spec["microphone"] = true;
+        }
+
         session.attach_android(android_spec);
     }
 
@@ -763,6 +769,10 @@ int start_command(Arguments &args, const Emit &emit) {
             spec.arguments.push_back(args.network ? "--network=yes" : "--network=no");
         }
 
+        if (args.microphone_explicit) {
+            spec.arguments.push_back(args.microphone ? "--microphone=yes" : "--microphone=no");
+        }
+
         if (args.seconds) {
             spec.arguments.push_back("--seconds");
             spec.arguments.push_back(std::to_string(*args.seconds));
@@ -810,8 +820,10 @@ int start_command(Arguments &args, const Emit &emit) {
                             const auto android = response.value("deliveries", Json::object())
                                                          .value("android", Json::object());
 
-                            if (android.contains("audio")) {
-                                output["audio"] = android.at("audio");
+                            for (const char *key : {"audio", "microphone"}) {
+                                if (android.contains(key)) {
+                                    output[key] = android.at(key);
+                                }
                             }
 
                             voyemu::append_start_machine_identity(

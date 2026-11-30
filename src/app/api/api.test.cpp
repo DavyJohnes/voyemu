@@ -409,9 +409,10 @@ int main(int argc, char **argv) try {
 
         return reply;
     };
-    bool created_background = false;
+    bool created_background = false, created_microphone = false;
     transport.create = [&](const Json &value) {
         created_background = value.at("background").get<bool>();
+        created_microphone = value.at("microphone").get<bool>();
         ++creates;
 
         return Json{{"ok", true}, {"session_id", id}};
@@ -3385,6 +3386,25 @@ int main(int argc, char **argv) try {
     create["background"] = "false";
     assert(api.call(create).at("error").at("code") == "TEST_ARGUMENT" &&
            creates == before_invalid_background);
+    // The host microphone is off unless the start asks for it with a boolean.
+    const auto invalid_background = create.at("background");
+    create["background"] = false;
+    create["request_id"] = random_token();
+    auto silent_start = api.call(create);
+    assert(silent_start.at("ok") == true && !created_microphone &&
+           silent_start.at("result").at("microphone") == false);
+    create["request_id"] = random_token();
+    create["microphone"] = true;
+    auto microphone_start = api.call(create);
+    assert(microphone_start.at("ok") == true && created_microphone &&
+           microphone_start.at("result").at("microphone") == true);
+    const auto before_invalid_microphone = creates;
+    create["request_id"] = random_token();
+    create["microphone"] = "yes";
+    assert(api.call(create).at("error").at("code") == "TEST_ARGUMENT" &&
+           creates == before_invalid_microphone);
+    create.erase("microphone");
+    create["background"] = invalid_background;
     {
         std::mutex pending_mutex;
         std::condition_variable pending_changed;

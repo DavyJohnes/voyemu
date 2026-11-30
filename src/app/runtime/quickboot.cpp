@@ -135,6 +135,8 @@ bool same_file_object(const Json &first, const Json &second) {
 static void normalize_checkpoint_prepared(Json &prepared) {
     prepared.erase("owned_adb");
     prepared.erase("frontend");
+    // The microphone opens a host input of the same guest sound device; the device state is equal.
+    prepared.erase("microphone");
 
     if (prepared.value("adb_transport", std::string{}) == "direct") {
         prepared.erase("adb_transport");

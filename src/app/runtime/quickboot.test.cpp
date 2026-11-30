@@ -620,6 +620,10 @@ int main() try {
     auto earlier_spec = spec;
     earlier_spec["env"]["VOYEMU_HOST_WINDOW_RECORD"] = "old/session/window.json";
     assert(android_quickboot_key(fresh_spec) == android_quickboot_key(earlier_spec));
+    // A session with the host microphone resumes the checkpoint of a session without it.
+    auto microphone_spec = fresh_spec;
+    microphone_spec["microphone"] = true;
+    assert(android_quickboot_key(microphone_spec) == android_quickboot_key(earlier_spec));
     fresh_spec["gpuMode"] = "auto";
     assert(android_quickboot_key(fresh_spec) != android_quickboot_key(earlier_spec));
     auto host_spec = fresh_spec;

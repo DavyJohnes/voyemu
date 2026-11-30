@@ -34,6 +34,8 @@
     "error.machine_name": "каталогу машины нужно безопасное понятное имя",
     "error.machine_required": "{command} требует каталог машины; запустите voyemu help",
     "error.machine_runtime": "нужен обычный файл runtime.json",
+    "error.microphone_scope": "--microphone допустим только для start и restart",
+    "error.microphone_value": "--microphone принимает yes или no",
     "error.missing_value": "не указано значение {option}",
     "error.network_busy": "{host} занят (HTTP {status}) после 6 повторов.\nПовторите команду позже.",
     "error.network_http": "{host} ответил HTTP {status} на загрузку {name_of}.\nФайл не опубликован или удалён. Обновите Voyemu; если ошибка повторится, сообщите о проблеме.",
@@ -112,6 +114,7 @@
     "help.launch_note": "Выключенная подсистема не запускает эмулятор.",
     "help.list": "Перечислить идентификаторы профилей прошивки",
     "help.machine_path_note": "MACHINE_PATH — существующий относительный или абсолютный каталог машины\nс runtime.json; профиль и имя машины определяются по нему. Voyemu сам находит\nсвою установку, поэтому --root, --profile и --machine не нужны.\nУ каталога машины не больше одной активной сессии. Команды отклоняют активную\nсессию другого каталога машины, даже с тем же профилем.\nОбычный start читает конфигурацию запуска, а check проверяет целостность.",
+    "help.microphone": "Микрофон хоста для Android; по умолчанию no",
     "help.multimedia": "Мультимедиа (Android); по умолчанию on",
     "help.network": "Исходящий NAT для гостя; по умолчанию no",
     "help.offline": "Только сохранённые зависимости (deps/fetch/build)",
@@ -267,5 +270,7 @@
     "progress.verify_size": "Проверка {name_of} ({total})",
     "progress.verify_status_size": "  {done} из {total} ({percent}%), осталось {eta}",
     "start.audio_unavailable_no_server": "Звук мультимедиа выключен: нет локального сокета PulseAudio в $XDG_RUNTIME_DIR/pulse/native. Другой сокет задаётся через PULSE_SERVER=unix:/путь.",
-    "start.audio_unavailable_unsupported_server": "Звук мультимедиа выключен: в PULSE_SERVER нужен локальный сокет вида unix:/путь."
+    "start.audio_unavailable_unsupported_server": "Звук мультимедиа выключен: в PULSE_SERVER нужен локальный сокет вида unix:/путь.",
+    "start.microphone_unavailable_audio_disabled": "Микрофон выключен: машина запускает мультимедиа без звука.",
+    "start.microphone_unavailable_host": "Микрофон выключен: у мультимедиа нет звука хоста."
 }

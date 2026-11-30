@@ -83,6 +83,62 @@ int main() {
         }
 
         {
+            check(!android_microphone_requested(Json::object()) &&
+                          android_microphone_requested({{"microphone", true}}),
+                  "the microphone is an explicit opt-in");
+            bool invalid = false;
+            try {
+                android_microphone_requested({{"microphone", false}});
+            } catch (const VoyemuError &) {
+                invalid = true;
+            }
+
+            check(invalid, "a launch specification records only an enabled microphone");
+            ProcessSpec closed;
+            closed.arguments = {"-no-window"};
+            const auto playing = configure_android_audio(closed, true, host);
+            const auto off = configure_android_microphone(closed, playing, false);
+            check(off.state == AndroidMicrophoneState::off &&
+                          closed.environment.at("QEMU_AUDIO_IN_DRV") == "none" &&
+                          closed.arguments == std::vector<std::string>{"-no-window"} &&
+                          android_microphone_delivery(off) ==
+                                  Json{{"state", "off"}, {"driver", ""}, {"reason", ""}},
+                  "without the opt-in the host input stays closed");
+
+            ProcessSpec open;
+            open.arguments = {"-no-window"};
+            open.environment["QEMU_AUDIO_ADC_VOICES"] = "0";
+            const auto on = configure_android_microphone(
+                    open, configure_android_audio(open, true, host), true);
+            check(on.state == AndroidMicrophoneState::on &&
+                          open.environment.at("QEMU_AUDIO_IN_DRV") == "pa" &&
+                          open.environment.at("QEMU_AUDIO_OUT_DRV") == "pa" &&
+                          open.environment.at("QEMU_AUDIO_ADC_VOICES") == "1" &&
+                          open.arguments ==
+                                  std::vector<std::string>{"-no-window", "-allow-host-audio"} &&
+                          android_microphone_delivery(on) ==
+                                  Json{{"state", "on"}, {"driver", "pa"}, {"reason", ""}},
+                  "the opt-in records through the host driver of the output");
+
+            const auto refused = [&](ProcessSpec &process, const AndroidAudioRoute &audio,
+                                     const char *reason) {
+                const auto before = process.arguments;
+                const auto route = configure_android_microphone(process, audio, true);
+                check(route.state == AndroidMicrophoneState::unavailable &&
+                              route.reason == reason && process.arguments == before &&
+                              (!process.environment.contains("QEMU_AUDIO_IN_DRV") ||
+                               process.environment.at("QEMU_AUDIO_IN_DRV") == "none"),
+                      "a microphone without a guest route stays closed with its reason");
+            };
+            ProcessSpec no_server;
+            refused(no_server, configure_android_audio(no_server, true, absent), "no_server");
+            ProcessSpec no_device;
+            refused(no_device, configure_android_audio(no_device, false, host), "audio_disabled");
+            refused(no_device, AndroidAudioRoute{AndroidAudioState::diagnostic, "wav"},
+                    "diagnostic");
+        }
+
+        {
             const auto fixture = std::filesystem::current_path() / ".local/build/tmp" /
                                  ("audio-diagnostic-" + random_token());
             const auto directory = fixture / ".local/machines/profile/sessions" /

@@ -34,6 +34,8 @@
     "error.machine_name": "机器目录需要安全且具描述性的名称",
     "error.machine_required": "{command} 需要机器目录；请运行 voyemu help",
     "error.machine_runtime": "需要普通的 runtime.json 文件",
+    "error.microphone_scope": "--microphone 仅适用于 start 或 restart",
+    "error.microphone_value": "--microphone 只接受 yes 或 no",
     "error.missing_value": "缺少 {option} 的值",
     "error.network_busy": "{host} 在 6 次重试后仍然繁忙（HTTP {status}）。\n请稍后重新运行该命令。",
     "error.network_http": "{host} 对 {name_of} 的下载返回 HTTP {status}。\n该文件未发布或已被删除。请更新 Voyemu；如果错误仍然出现，请报告问题。",
@@ -112,6 +114,7 @@
     "help.launch_note": "已禁用的子系统不会启动模拟器。",
     "help.list": "列出固件配置文件标识符",
     "help.machine_path_note": "MACHINE_PATH 是包含 runtime.json 的现有机器目录，可为相对或绝对路径；\n配置文件和机器标识由其推断。Voyemu 会自动定位安装，\n无需 --root、--profile 或 --machine。\n每个机器目录最多有一个活动会话。命令会拒绝属于其他机器目录的活动会话，\n即使配置文件相同。\n常规 start 读取启动配置；check 执行完整性审核。",
+    "help.microphone": "Android 使用主机麦克风输入；默认：no",
     "help.multimedia": "多媒体（Android）；默认：on",
     "help.network": "客户机出站 NAT；默认：no",
     "help.offline": "仅使用已保留的依赖（deps/fetch/build）",
@@ -267,5 +270,7 @@
     "progress.verify_size": "正在校验{name_of}（{total}）",
     "progress.verify_status_size": "  {done} / {total}（{percent}%），剩余 {eta}",
     "start.audio_unavailable_no_server": "多媒体声音已关闭：$XDG_RUNTIME_DIR/pulse/native 中没有本地 PulseAudio 套接字。可通过 PULSE_SERVER=unix:/路径 使用其他套接字。",
-    "start.audio_unavailable_unsupported_server": "多媒体声音已关闭：PULSE_SERVER 必须以 unix:/路径 的形式指定本地套接字。"
+    "start.audio_unavailable_unsupported_server": "多媒体声音已关闭：PULSE_SERVER 必须以 unix:/路径 的形式指定本地套接字。",
+    "start.microphone_unavailable_audio_disabled": "麦克风已关闭：此机器启动多媒体时没有声音。",
+    "start.microphone_unavailable_host": "麦克风已关闭：多媒体没有主机声音。"
 }

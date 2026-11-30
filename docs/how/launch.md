@@ -41,6 +41,7 @@ Different machines run at the same time, each in its own session. Every start cl
 | Option | Effect |
 | --- | --- |
 | `--network=yes\|no` | Outbound NAT for the guest; off by default, and then the Android network reaches neither the host nor the internet |
+| `--microphone=yes\|no` | Host microphone input for Android; off by default, see [microphone](#microphone) |
 | `--background` | Keeps the window and audio in the background |
 | `--resume` | Restores the saved vehicle scenario instead of default vehicle values |
 | `--seconds 1..3600` | Bounds QNX execution time |
@@ -49,11 +50,19 @@ Different machines run at the same time, each in its own session. Every start cl
 
 ## Audio
 
-Android plays its sound through the audio output of the host: Core Audio on macOS, DirectSound on Windows and PulseAudio on Linux. Microphone capture stays disabled.
+Android plays its sound through the audio output of the host: Core Audio on macOS, DirectSound on Windows and PulseAudio on Linux. Android records from the host only when the session asks for the [microphone](#microphone).
 
 On Linux, Voyemu connects to PulseAudio, or to PipeWire through its PulseAudio server, on the local socket named by `PULSE_SERVER=unix:/path/to/socket` and, without that variable, on `$XDG_RUNTIME_DIR/pulse/native`.
 
 When the host cannot play, because nothing listens on the socket or `PULSE_SERVER` names no local socket, such as a `tcp:` address, Android still starts with its sound device and plays into no output. `start` then prints one line with the reason, and `deliveries.android.audio` of `session.status` reports `state` `unavailable` with `reason` `no_server` or `unsupported_server`. When the host plays, `state` is `playing` and `driver` names the host driver. Why the guest keeps its sound device is explained in [audio output without a host](../why/audio-output.md).
+
+## Microphone
+
+`start --microphone=yes`, `restart --microphone=yes` and `session.start` with `microphone: true` give Android the default audio input of the host for that session, through the same host driver and server that play the sound. Without the option the Android Emulator opens no recording device of the host, and Android records silence. Every `start` and `restart` decides again; the machine does not store the choice.
+
+Android records through its ordinary sound device, so any Android application that records audio receives the host input. On macOS the input also depends on the microphone permission that the system gives to the application that started Voyemu. The microphone does not change the Android [checkpoint](../GLOSSARY.md): a session with the microphone resumes the checkpoint of a session without it.
+
+`deliveries.android.microphone` of `session.status` reports `state` `off` without the option, `on` with `driver` naming the host driver, or `unavailable` with `reason`: `audio_disabled` when the machine starts Android without sound, `no_server` or `unsupported_server` when the host cannot play, see [audio](#audio). For an unavailable microphone `start` prints one line with the reason. Why the microphone is opt-in is explained in [host microphone on request](../why/host-microphone.md).
 
 ## Output language
 

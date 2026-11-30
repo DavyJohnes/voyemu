@@ -2230,7 +2230,9 @@ int main(int argc, char **argv) try {
 
                 return read_private_json(root / name);
             };
-            const auto background_started = json({"start", "--no-cluster", "--background"});
+            // The silent machine has no guest sound device for a requested microphone.
+            const auto background_started =
+                    json({"start", "--no-cluster", "--background", "--microphone=yes"});
             const auto headless = json({"status"});
             require(headless["deliveries"].contains("frontend") &&
                             headless["deliveries"]["frontend"]["pid"].get<std::int64_t>() > 0 &&
@@ -2241,6 +2243,11 @@ int main(int argc, char **argv) try {
                                                                        {"reason", ""},
                                                                        {"detail", ""}},
                     "a silent launch did not report its disabled audio");
+            const Json no_microphone{
+                    {"state", "unavailable"}, {"driver", ""}, {"reason", "audio_disabled"}};
+            require(headless["deliveries"]["android"]["microphone"] == no_microphone &&
+                            background_started.value("microphone", Json()) == no_microphone,
+                    "a silent launch opened or hid its requested microphone");
             const auto background_session = configuration / qinggan09_profile() / "sessions" /
                                             background_started.at("session_id").get<std::string>();
             // Only the macOS cockpit writes the media-native proof of its owned surface.
@@ -2262,7 +2269,9 @@ int main(int argc, char **argv) try {
             }
 
             const auto silent = receipt("emulator-arguments.json");
-            require(std::find(silent.begin(), silent.end(), Json("-no-audio")) != silent.end(),
+            require(std::find(silent.begin(), silent.end(), Json("-no-audio")) != silent.end() &&
+                            std::find(silent.begin(), silent.end(), Json("-allow-host-audio")) ==
+                                    silent.end(),
                     "public headless CLI enabled audio");
             json({"stop"});
 

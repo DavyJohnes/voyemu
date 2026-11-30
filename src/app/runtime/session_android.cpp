@@ -160,6 +160,7 @@ void Session::attach_android(const Json &input, bool explicit_cold_boot) {
     const auto boot_trace_arguments =
             android_boot_trace_arguments(std::getenv("VOYEMU_ANDROID_BOOT_TRACE"));
     const bool audio_output = android_audio_output_enabled(specification);
+    const bool microphone_requested = android_microphone_requested(specification);
     const bool diagnostic_native = specification.contains("diagnostic_native");
     const bool windows_renderer = android_windows_renderer(specification, diagnostic_native);
     std::lock_guard lifecycle(lifecycle_mutex_);
@@ -477,18 +478,22 @@ void Session::attach_android(const Json &input, bool explicit_cold_boot) {
     const auto audio = configure_android_audio(
             spec, audio_output, android_emulator_audio_output(diagnostic_native),
             specification.value("diagnostic_audio", Json()), directory_, generation);
+    const auto microphone = configure_android_microphone(spec, audio, microphone_requested);
     // Select the engine before recording its authenticated process identity.
     android_sdk_hidden_window(spec.arguments,
                               audio.full_engine ||
                                       android_sdk_display_needs_full_engine(specification));
     configure_android_native_backend(spec, specification, port, generation);
     const auto audio_delivery = android_audio_delivery(audio);
+    const auto microphone_delivery = android_microphone_delivery(microphone);
     logging::write(
             logging::Level::info, "android", "audio.configured",
             {{"output", audio.driver.empty() ? "disabled" : audio.driver},
-             {"input", "disabled"},
+             {"input", microphone.driver.empty() ? "disabled" : microphone.driver},
              {"state", audio_delivery.at("state")},
              {"reason", audio.reason},
+             {"microphone", microphone_delivery.at("state")},
+             {"microphone_reason", microphone.reason},
              {"engine", android_sdk_headless_backend(spec.arguments) ? "headless" : "full"}});
     // Keep backend board arguments last, after every owned emulator option.
     const auto machine_arguments = android_sdk_machine_arguments(
@@ -602,7 +607,8 @@ void Session::attach_android(const Json &input, bool explicit_cold_boot) {
               {"reason", explicit_cold_boot ? "explicit_cold_boot" : checkpoint.reason},
               {"checkpoint_saved", false}}},
             {"usb_drive", {{"attached", false}}},
-            {"audio", audio_delivery}};
+            {"audio", audio_delivery},
+            {"microphone", microphone_delivery}};
     deliveries_["android"]["pid_namespace"] = android_.pid_namespace();
     deliveries_["android"]["owned_adb"] = android_spec_.at("owned_adb");
 

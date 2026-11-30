@@ -37,3 +37,4 @@ Every record follows the same template: **Decision → Context → Alternatives 
 - [Voyemu API through `voyemu test`](api.md) — one JSON request per process, no network service
 - [Error codes and the unknown outcome](error-codes.md) — the `_UNKNOWN` suffix decides the outcome
 - [Audio output without a host](audio-output.md) — the `none` driver keeps the guest sound device when the host cannot play
+- [Host microphone on request](host-microphone.md) — the host input reaches Android only for a session that asks for it

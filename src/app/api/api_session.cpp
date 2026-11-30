@@ -152,6 +152,7 @@ Json Api::dispatch_session(const std::string &op, const Json &request, Clock::ti
         }
 
         created["background"] = boolean(request, "background", true);
+        created["microphone"] = boolean(request, "microphone", false);
 
         if (!created.contains("ownership_id")) {
             created["ownership_id"] = random_token();
@@ -175,6 +176,7 @@ Json Api::dispatch_session(const std::string &op, const Json &request, Clock::ti
                 {"scenario", scenario},
                 {"boot_policy", "auto"},
                 {"background", created["background"]},
+                {"microphone", created["microphone"]},
                 {"readiness", "session.reachable"},
                 {"visible_effect_verified", false},
                 {"actual_boot", "read session.status deliveries.*.quickboot after readiness"}};

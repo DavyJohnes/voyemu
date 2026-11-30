@@ -112,6 +112,15 @@ int main(int argc, char **argv) try {
     const auto off = parse({"start", machine.string(), "--network=no"});
     assert(off.network_explicit);
     reject({"start", machine.string(), "--network=yes", "--network=no"}, "CLI_ARGUMENT:");
+    assert(!parse({"start", machine.string()}).microphone);
+    assert(parse({"start", machine.string(), "--microphone=yes"}).microphone);
+    assert(parse({"restart", machine.string(), "--microphone=yes"}).microphone);
+    reject({"start", machine.string(), "--microphone=on"}, "CLI_ARGUMENT:");
+    reject({"start", machine.string(), "--microphone", "yes"}, "CLI_ARGUMENT:");
+    reject({"status", machine.string(), "--microphone=yes"}, "CLI_ARGUMENT:");
+    reject({"start", machine.string(), "--microphone=yes", "--microphone=no"}, "CLI_ARGUMENT:");
+    const auto silent_microphone = parse({"start", machine.string(), "--microphone=no"});
+    assert(silent_microphone.microphone_explicit && !silent_microphone.microphone);
 
     for (const auto *command : {"fetch", "build"}) {
         const auto result = parse({command, profile, "--offline"});
@@ -319,7 +328,8 @@ int main(int argc, char **argv) try {
     assert(help.find("start MACHINE_PATH") != std::string_view::npos &&
            help.find("--cluster=on|off") != std::string_view::npos &&
            help.find("--multimedia=on|off") != std::string_view::npos &&
-           help.find("--network=yes|no") != std::string_view::npos);
+           help.find("--network=yes|no") != std::string_view::npos &&
+           help.find("--microphone=yes|no") != std::string_view::npos);
     std::filesystem::remove_all(root);
     std::cout
             << "Public machine paths, preparation profiles, role flags and private bridge passed\n";

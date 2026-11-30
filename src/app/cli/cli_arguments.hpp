@@ -32,6 +32,7 @@ struct Arguments {
     bool cluster = false, cluster_explicit = false, multimedia = true, multimedia_explicit = false,
          resume = false, background = false;
     bool network = false, network_explicit = false;
+    bool microphone = false, microphone_explicit = false;
 };
 
 // A path the user passes in an option: a leading ~/ starts at the home directory, a relative path
@@ -314,6 +315,16 @@ inline Arguments parse(int argc, char **argv, const std::filesystem::path &execu
             result.network_explicit = true;
         } else if (option.starts_with("--network=")) {
             throw LocalizedError("CLI_ARGUMENT", "error.network_value");
+        } else if (option == "--microphone=yes" || option == "--microphone=no") {
+            if (result.microphone_explicit) {
+                throw LocalizedError("CLI_ARGUMENT", "error.duplicate_option",
+                                     {{"option", "--microphone"}});
+            }
+
+            result.microphone = option == "--microphone=yes";
+            result.microphone_explicit = true;
+        } else if (option.starts_with("--microphone=")) {
+            throw LocalizedError("CLI_ARGUMENT", "error.microphone_value");
         } else if (option == "--with-cluster" || option == "--no-cluster") {
             result.cluster = option == "--with-cluster";
             result.cluster_explicit = true;
@@ -357,6 +368,11 @@ inline Arguments parse(int argc, char **argv, const std::filesystem::path &execu
     if (result.network_explicit && result.command != "start" && result.command != "restart" &&
         result.command != "_supervise") {
         throw LocalizedError("CLI_ARGUMENT", "error.network_scope");
+    }
+
+    if (result.microphone_explicit && result.command != "start" && result.command != "restart" &&
+        result.command != "_supervise") {
+        throw LocalizedError("CLI_ARGUMENT", "error.microphone_scope");
     }
 
     if (result.multimedia_explicit && !result.multimedia && result.cluster_explicit &&

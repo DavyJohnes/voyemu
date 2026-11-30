@@ -197,6 +197,20 @@ inline std::string human_cli_output(std::string_view command, const Json &result
         }
     }
 
+    // A requested microphone that the guest cannot reach says why after the audio line.
+    if (command == "start" && result.is_object() && result.contains("microphone")) {
+        const auto &microphone = result.at("microphone");
+        const auto reason = microphone.value("reason", std::string{});
+
+        if (microphone.value("state", std::string{}) == "unavailable") {
+            if (reason == "audio_disabled") {
+                audio_line += text("start.microphone_unavailable_audio_disabled") + "\n";
+            } else if (reason == "no_server" || reason == "unsupported_server") {
+                audio_line += text("start.microphone_unavailable_host") + "\n";
+            }
+        }
+    }
+
     if (command == "start" && !verbose) {
         const auto machine = machine_path.empty() ? label : machine_path.string();
         // A new session reports its subsystems; the status of a running one does not.

@@ -34,6 +34,8 @@
     "error.machine_name": "machine directory requires a safe descriptive name",
     "error.machine_required": "{command} requires a machine directory; run voyemu help",
     "error.machine_runtime": "ordinary runtime.json required",
+    "error.microphone_scope": "--microphone requires start or restart",
+    "error.microphone_value": "--microphone requires yes or no",
     "error.missing_value": "missing {option}",
     "error.network_busy": "{host} is busy (HTTP {status}) after 6 retries.\nRun the command again later.",
     "error.network_http": "{host} answered HTTP {status} for {name_of}.\nThe file is not published or was removed. Update Voyemu; if the error persists, report it.",
@@ -112,6 +114,7 @@
     "help.launch_note": "Disabled launch subsystems do not start a VM.",
     "help.list": "List firmware profile identifiers",
     "help.machine_path_note": "MACHINE_PATH is an existing relative or absolute machine directory containing\nruntime.json. Its profile and machine identity are inferred. Voyemu locates its\ninstallation automatically; no --root, --profile or --machine is needed.\nEach machine directory holds at most one active session. Commands reject an\nactive session from a different machine directory, even with the same profile.\nNormal start reads launch configuration; check performs the integrity audit.",
+    "help.microphone": "Host microphone input for Android; default: no",
     "help.multimedia": "Android; default: on",
     "help.network": "Outbound NAT for the guest; default: no",
     "help.offline": "Retained dependencies only (deps/fetch/build)",
@@ -267,5 +270,7 @@
     "progress.verify_size": "Checking {name_of} ({total})",
     "progress.verify_status_size": "  {done} of {total} ({percent}%), {eta} left",
     "start.audio_unavailable_no_server": "Multimedia sound is off: no local PulseAudio socket at $XDG_RUNTIME_DIR/pulse/native. Set PULSE_SERVER=unix:/path to use another one.",
-    "start.audio_unavailable_unsupported_server": "Multimedia sound is off: PULSE_SERVER must name a local socket as unix:/path."
+    "start.audio_unavailable_unsupported_server": "Multimedia sound is off: PULSE_SERVER must name a local socket as unix:/path.",
+    "start.microphone_unavailable_audio_disabled": "The microphone is off: this machine starts the multimedia without sound.",
+    "start.microphone_unavailable_host": "The microphone is off: the multimedia has no host sound."
 }

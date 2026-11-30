@@ -1217,6 +1217,10 @@ Api::Api(std::filesystem::path root, std::filesystem::path executable, Transport
                 spec.arguments.push_back("--resume");
             }
 
+            if (boolean(request, "microphone", false)) {
+                spec.arguments.push_back("--microphone=yes");
+            }
+
             spec.arguments.push_back(boolean(request, "with_cluster", false) ? "--with-cluster"
                                                                              : "--no-cluster");
 

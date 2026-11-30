@@ -129,12 +129,12 @@ inline AndroidAudioRoute configure_android_audio(ProcessSpec &process, bool outp
         }
     }
 
-    // SDK documents directional backends. Never open a host recording device.
+    // SDK documents directional backends. The output route never opens a host recording device.
     process.environment["QEMU_AUDIO_DRV"] = route.driver;
     process.environment["QEMU_AUDIO_OUT_DRV"] = route.driver;
     process.environment["QEMU_AUDIO_IN_DRV"] = "none";
 
-    // -allow-host-audio is deliberately absent; guest input remains silent.
+    // Guest input stays silent unless configure_android_microphone opens it on request.
     return route;
 }
 
@@ -146,5 +146,68 @@ inline Json android_audio_delivery(const AndroidAudioRoute &route) {
             {"driver", route.driver},
             {"reason", route.reason},
             {"detail", route.detail}};
+}
+
+// off: the session did not ask for the microphone; on: the guest records the default input of the
+// host; unavailable: the session asked for it, but the guest has no route to the host.
+enum class AndroidMicrophoneState {
+    off,
+    on,
+    unavailable
+};
+
+struct AndroidMicrophoneRoute {
+    AndroidMicrophoneState state{};
+    std::string driver, reason;
+};
+
+// The owner opts in per session with --microphone=yes or session.start microphone: true; the
+// launch specification carries only the literal true.
+inline bool android_microphone_requested(const Json &specification) {
+    if (!specification.contains("microphone")) {
+        return false;
+    }
+
+    if (specification.at("microphone") != Json(true)) {
+        throw VoyemuError("ANDROID_AUDIO_MODE", "microphone must be true when present");
+    }
+
+    return true;
+}
+
+// Opens the default input of the host through the QEMU driver that plays the output, after
+// configure_android_audio chose that route. Input exists only when the owner asked for it and the
+// guest plays through a host driver: without a guest sound device, without a host server or with
+// the WAV diagnostic, the guest keeps a silent input and the route says why.
+inline AndroidMicrophoneRoute
+configure_android_microphone(ProcessSpec &process, const AndroidAudioRoute &audio, bool requested) {
+    if (!requested) {
+        return {AndroidMicrophoneState::off};
+    }
+
+    if (audio.state != AndroidAudioState::playing) {
+        static constexpr const char *reasons[] = {"", "", "audio_disabled", "diagnostic"};
+        const auto reason = audio.state == AndroidAudioState::unavailable
+                                    ? audio.reason
+                                    : std::string(reasons[static_cast<int>(audio.state)]);
+
+        return {AndroidMicrophoneState::unavailable, {}, reason};
+    }
+
+    // One recording voice; the SDK zeroes guest input unless -allow-host-audio is present.
+    process.environment["QEMU_AUDIO_IN_DRV"] = audio.driver;
+    process.environment["QEMU_AUDIO_ADC_VOICES"] = "1";
+    process.arguments.push_back("-allow-host-audio");
+
+    return {AndroidMicrophoneState::on, audio.driver};
+}
+
+// The microphone delivery of the session status: deliveries.android.microphone.
+inline Json android_microphone_delivery(const AndroidMicrophoneRoute &route) {
+    static constexpr const char *states[] = {"off", "on", "unavailable"};
+
+    return {{"state", states[static_cast<int>(route.state)]},
+            {"driver", route.driver},
+            {"reason", route.reason}};
 }
 } // namespace voyemu

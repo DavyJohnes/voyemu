@@ -129,6 +129,7 @@ Session operations need a prepared machine with its pinned dependencies; the ava
 | `machine` | A `machines/<machine>/` directory whose manifest references `profile` | — |
 | `machine_path` | A relative or absolute path to a prepared machine, also outside the project | — |
 | `providers` | Up to four absolute provider manifest paths | — |
+| `microphone` | Gives Android the host microphone, see [microphone](launch.md#microphone) | `false` |
 
 `machine` and `machine_path` are mutually exclusive (`MACHINE_ARGUMENT`). A relative `machine_path` resolves against the working directory of the API process, and the machine manifest must reference the requested `profile`. The session is created with the canonical machine path; the response keeps `machine`, the canonical `machine_seed` and `machine_manifest_sha256`. The `seconds` field is also available in `test.run.start`. An Android-only machine rejects `with_cluster: true`.
 

@@ -100,6 +100,22 @@ int main() try {
     silent["audio"] = {{"state", "playing"}, {"driver", "pa"}, {"reason", ""}, {"detail", ""}};
     assert(human_cli_output("start", silent, "free-profile", "/machines/car") ==
            human_cli_output("start", started, "free-profile", "/machines/car"));
+    // A requested microphone without a guest route adds its reason; an open one adds nothing.
+    auto microphone = started;
+    microphone["microphone"] = {
+            {"state", "unavailable"}, {"driver", ""}, {"reason", "audio_disabled"}};
+    assert(human_cli_output("start", microphone, "free-profile", "/machines/car") ==
+           "Session started; the multimedia and cluster windows open in a few seconds.\n"
+           "The microphone is off: this machine starts the multimedia without sound.\n"
+           "Stop it: voyemu stop /machines/car\n");
+    microphone["microphone"]["reason"] = "no_server";
+    assert(human_cli_output("start", microphone, "free-profile", "/machines/car", false,
+                            cli::Language::russian)
+                   .find("Микрофон выключен: у мультимедиа нет звука хоста.\n") !=
+           std::string::npos);
+    microphone["microphone"] = {{"state", "on"}, {"driver", "pa"}, {"reason", ""}};
+    assert(human_cli_output("start", microphone, "free-profile", "/machines/car") ==
+           human_cli_output("start", started, "free-profile", "/machines/car"));
     assert(human_cli_output("start", {{"ok", true}, {"stopped", false}, {"android_pid", 7}},
                             "free-profile", "/machines/car") ==
            "Machine is already running: /machines/car\nStop it: voyemu stop /machines/car\n");
