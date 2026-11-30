@@ -109,11 +109,18 @@ public final class Api30WindowMetadataTest {
             throw new AssertionError("actual Passion symbolic type/drawn metadata lost");
         }
 
-        String shadeIdentity = WindowMetadata.identities(passion);
+        java.util.Set<Integer> primary = java.util.Collections.singleton(0);
+        String shadeIdentity = WindowMetadata.identities(passion, primary);
         shade.drawn = false;
 
-        if (shadeIdentity.equals(WindowMetadata.identities(passion))) {
-            throw new AssertionError("draw-state transition escaped identity fence");
+        if (!shadeIdentity.equals(WindowMetadata.identities(passion, primary))) {
+            throw new AssertionError("draw-state transition cancelled the read");
+        }
+
+        shade.frame = new int[] {0, 0, 1920, 360};
+
+        if (shadeIdentity.equals(WindowMetadata.identities(passion, primary))) {
+            throw new AssertionError("frame change escaped identity fence");
         }
     }
 
@@ -156,19 +163,23 @@ public final class Api30WindowMetadataTest {
             throw new AssertionError("actual unfocused OEM curtain metadata lost");
         }
 
-        String identity = WindowMetadata.identities(curtain);
+        java.util.Set<Integer> primary = java.util.Collections.singleton(0);
+        String identity = WindowMetadata.identities(curtain, primary);
         dim.visible = false;
+        dim.focusable = null;
+        dim.hasSurface = false;
+        dim.obscured = true;
+        dim.currentFocus = true;
+        dim.order = 3;
 
-        if (identity.equals(WindowMetadata.identities(curtain))) {
-            throw new AssertionError("visibility change omitted from fence");
+        if (!identity.equals(WindowMetadata.identities(curtain, primary))) {
+            throw new AssertionError("transient window state cancelled the read");
         }
 
-        dim.focusable = null;
-        String provisional = WindowMetadata.identities(curtain);
-        dim.focusable = false;
+        curtain.remove("3ca79eb");
 
-        if (provisional.equals(WindowMetadata.identities(curtain))) {
-            throw new AssertionError("focusability change omitted from fence");
+        if (identity.equals(WindowMetadata.identities(curtain, primary))) {
+            throw new AssertionError("removed window escaped identity fence");
         }
     }
 
@@ -202,16 +213,38 @@ public final class Api30WindowMetadataTest {
             throw new AssertionError("API30 metadata join");
         }
 
-        String before = WindowMetadata.identities(windows);
+        java.util.Set<Integer> both = new java.util.HashSet<>(java.util.Arrays.asList(0, 1));
+        String before = WindowMetadata.identities(windows, both);
         WindowMetadata.assignDisplays(
                 windows,
                 "  Window #2 Window{abcd u0 pip-dismiss-overlay}:\n"
                         + "    mDisplayId=7\n"
                         + "    mOwnerUid=10121 package=foreign.pkg\n");
 
-        if (!before.equals(WindowMetadata.identities(windows))) {
+        if (!before.equals(WindowMetadata.identities(windows, both))) {
             throw new AssertionError("title or shared UID inferred owner");
         }
+
+        java.util.Set<Integer> primary = java.util.Collections.singleton(0);
+        String primaryOnly = WindowMetadata.identities(windows, primary);
+        windows.get("f00092c").ownerUid = 1000;
+
+        if (!primaryOnly.equals(WindowMetadata.identities(windows, primary))) {
+            throw new AssertionError("a window of another display cancelled the read");
+        }
+
+        if (before.equals(WindowMetadata.identities(windows, both))) {
+            throw new AssertionError("owner change of a requested display escaped the fence");
+        }
+
+        windows.get("f00092c").display = 0;
+
+        if (primaryOnly.equals(WindowMetadata.identities(windows, primary))) {
+            throw new AssertionError("window moved into a requested display escaped the fence");
+        }
+
+        windows.get("f00092c").display = 1;
+        windows.get("f00092c").ownerUid = 10121;
 
         try {
             WindowMetadata.assignDisplays(

@@ -120,10 +120,11 @@ public final class OwnedWindowProofTest {
         denials();
         java.util.Map<String, ViewServer.Window> windows = new java.util.LinkedHashMap<>();
         windows.put(window.hash, window);
-        String before = WindowMetadata.identities(windows);
+        java.util.Set<Integer> displays = java.util.Collections.singleton(window.display);
+        String before = WindowMetadata.identities(windows, displays);
         window.token = "reused";
 
-        if (before.equals(WindowMetadata.identities(windows))) {
+        if (before.equals(WindowMetadata.identities(windows, displays))) {
             throw new AssertionError("token reuse escaped identity fence");
         }
 

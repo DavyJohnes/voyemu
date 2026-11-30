@@ -315,9 +315,17 @@ public final class ObserverMain {
             phase(GuestPhase.Phase.DISPLAY_RESOLVED);
         }
 
+        java.util.Set<Integer> displays = new java.util.HashSet<>();
+
+        for (android.view.Display display : selected) {
+            if (display != null) {
+                displays.add(display.getDisplayId());
+            }
+        }
+
         java.util.Map<String, ViewServer.Window> windows = VIEW_SERVER.list(DEADLINES.get());
         ViewServer.assignDisplays(windows, ViewServer.metadata(DEADLINES.get()));
-        String before = ViewServer.identities(windows);
+        String before = ViewServer.identities(windows, displays);
         java.util.List<OwnedWindowProof.ProcessOwner> processesBefore = processOwners();
         AttachedScope scope =
                 new AttachedScope(
@@ -329,7 +337,7 @@ public final class ObserverMain {
         phase(GuestPhase.Phase.IDENTITY_BEGIN);
         java.util.Map<String, ViewServer.Window> after = VIEW_SERVER.list(DEADLINES.get());
         ViewServer.assignDisplays(after, ViewServer.metadata(DEADLINES.get()));
-        check(before.equals(ViewServer.identities(after)), "window_changed");
+        check(before.equals(ViewServer.identities(after, displays)), "window_changed");
         dropUnverifiedBindings(surfaces, after, processOwners());
         phase(GuestPhase.Phase.IDENTITY_END);
         check(displayBefore == DISPLAY_GENERATION.get(), "display_changed");

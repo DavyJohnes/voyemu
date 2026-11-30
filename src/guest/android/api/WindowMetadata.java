@@ -186,10 +186,20 @@ final class WindowMetadata {
         }
     }
 
-    static String identities(Map<String, Window> windows) {
+    /**
+     * The fence of one observation: the identity and geometry of every window on the given displays
+     * or on no known display. Windows of other displays and transient window states, such as focus,
+     * draw state, visibility, obscuring and stacking order, are outside the fence, so an unrelated
+     * or cosmetic change does not cancel the read.
+     */
+    static String identities(Map<String, Window> windows, java.util.Set<Integer> displays) {
         StringBuilder result = new StringBuilder();
 
         for (Window window : windows.values()) {
+            if (window.display != null && !displays.contains(window.display)) {
+                continue;
+            }
+
             result.append(window.hash)
                     .append(':')
                     .append(window.display)
@@ -206,18 +216,6 @@ final class WindowMetadata {
                     .append(':')
                     .append(window.transformed)
                     .append(':')
-                    .append(window.touchable)
-                    .append(':')
-                    .append(window.visible)
-                    .append(':')
-                    .append(window.hasSurface)
-                    .append(':')
-                    .append(window.focusable)
-                    .append(':')
-                    .append(window.drawn)
-                    .append(':')
-                    .append(window.viewVisible)
-                    .append(':')
                     .append(window.sessionPid)
                     .append(':')
                     .append(window.sessionUid)
@@ -227,12 +225,6 @@ final class WindowMetadata {
                     .append(window.token)
                     .append(':')
                     .append(window.client)
-                    .append(':')
-                    .append(window.order)
-                    .append(':')
-                    .append(window.currentFocus)
-                    .append(':')
-                    .append(window.obscured)
                     .append('\n');
         }
 

@@ -502,8 +502,8 @@ final class ViewServer implements AutoCloseable {
         WindowMetadata.assignDisplays(windows, metadata);
     }
 
-    static String identities(Map<String, Window> windows) {
-        return WindowMetadata.identities(windows);
+    static String identities(Map<String, Window> windows, java.util.Set<Integer> displays) {
+        return WindowMetadata.identities(windows, displays);
     }
 
     @Override
