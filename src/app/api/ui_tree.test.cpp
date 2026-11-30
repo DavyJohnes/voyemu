@@ -28,6 +28,7 @@ int main(int argc, char **argv) try {
                       other_boot = "bbbbbbbb-1111-2222-3333-444444444444";
     unsigned controls = 0, dispatches = 0;
     bool changed_pid = false, changed_boot = false;
+    std::string rejection;
     unsigned ui_reads = 0;
     Json last_ui;
     Json node = {{"id", "1"},
@@ -110,6 +111,13 @@ int main(int argc, char **argv) try {
         last_ui = operation;
         // Every read, of one screen or several, asks for the attached-window tree.
         assert(operation.at("scope") == Json({{"windows", "all_attached"}}));
+
+        if (!rejection.empty()) {
+            return Json{{"schema", 1},
+                        {"ok", false},
+                        {"reason", rejection},
+                        {"error_type", "IllegalStateException"}};
+        }
 
         const bool parallel = operation.value("parallel_surfaces", false);
         Json surfaces = Json::array();
@@ -556,6 +564,18 @@ int main(int argc, char **argv) try {
         assert(api.call(tap).at("ok") == false && dispatches == before + 1);
         primary = saved;
     }
+
+    // A guest rejection names its fixed reason, such as a view server left by another observer.
+    for (const char *reason :
+         {"viewserver_owner_conflict", "window_list_incomplete", "wm_dump_failed"}) {
+        rejection = reason;
+        const auto rejected = media_error(api.call(request));
+        assert(rejected.at("code") == "TREE_REJECTED" &&
+               rejected.at("message").get<std::string>().find(std::string("reason=") + reason) !=
+                       std::string::npos);
+    }
+
+    rejection.clear();
     changed_pid = true;
     assert(media_error(api.call(request)).at("code") == "TREE_STALE");
     changed_pid = false;
