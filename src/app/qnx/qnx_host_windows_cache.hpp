@@ -5,10 +5,13 @@
 #include "qnx_host_prebuilt.hpp"
 #include "quickboot.hpp"
 namespace voyemu {
-// A retained, pinned Windows engine is host data, never part of a guest machine.
+// Installs the Windows engine of the published asset of prebuilt, a {url, sha256} pin, with the
+// asset installer and checks its files against the verified runtime of component; an installed
+// engine of the same recipe and asset is reused. The engine is host data, never part of a guest
+// machine.
 inline Json install_cached_windows_qnx_host(const std::filesystem::path &root,
                                             const Json &component, std::uint64_t reserve,
-                                            const Json &prebuilt = nullptr, bool offline = false) {
+                                            const Json &prebuilt, bool offline) {
     const auto require = [](bool ok, const char *message) {
         if (!ok) {
             throw VoyemuError("QNX_HOST", message);
@@ -21,8 +24,11 @@ inline Json install_cached_windows_qnx_host(const std::filesystem::path &root,
     const auto &files = runtime.at("files");
     const auto pin = sha256_bytes(component.dump()),
                version = component.at("version").get<std::string>();
-    const auto archive = prebuilt.is_null() ? std::string{}
-                                            : prebuilt.at("sha256").get<std::string>();
+    require(prebuilt.is_object() && prebuilt.contains("sha256") &&
+                    prebuilt.at("sha256").is_string() &&
+                    sha256_text(prebuilt.at("sha256").get_ref<const std::string &>()),
+            "published Windows engine asset pin required");
+    const auto archive = prebuilt.at("sha256").get<std::string>();
     const auto parent = root / ".local/toolchains",
                target = parent /
                         ("qnx-host-windows-" + version + "-" + qnx_host_cache_key(pin, archive));
@@ -99,18 +105,12 @@ inline Json install_cached_windows_qnx_host(const std::filesystem::path &root,
         const auto receipt = read_private_json(target / "qnx-host.json", 128 * 1024);
         require(receipt.at("component_sha256") == pin && receipt.at("recipe") == component &&
                         receipt.at("qnx_file_backend") == capability &&
-                        receipt.value("archive_sha256", std::string{}) == archive,
+                        receipt.contains("archive_sha256") &&
+                        receipt.at("archive_sha256") == archive,
                 "installed Windows engine receipt differs");
         verify(target);
 
         return result(true);
-    }
-
-    const auto cache = root / ".local/toolchains/downloads/qnx-host" /
-                       ("windows-file-backend-" + version);
-
-    if (prebuilt.is_null()) {
-        verify(cache);
     }
 
     require(std::filesystem::space(root).available >= reserve + (64ULL << 20),
@@ -128,31 +128,13 @@ inline Json install_cached_windows_qnx_host(const std::filesystem::path &root,
         }
     } owned{stage};
 
-    if (prebuilt.is_null()) {
-        ensure_private_directory(stage);
-
-        for (const auto &[relative, spec] : files.items()) {
-            (void)spec;
-            const auto destination = stage / relative;
-            ensure_private_directory(destination.parent_path());
-            require(std::filesystem::copy_file(cache / relative, destination),
-                    "exclusive Windows engine copy failed");
-        }
-    } else {
-        extract_prebuilt_qnx_host(root, prebuilt, stage, offline, reserve, "windows-x64");
-    }
-
+    extract_prebuilt_qnx_host(root, prebuilt, stage, offline, reserve, "windows-x64");
     verify(stage);
-    Json receipt{{"schema", 1},
-                 {"component_sha256", pin},
-                 {"recipe", component},
-                 {"qnx_file_backend", capability}};
-
-    if (!archive.empty()) {
-        receipt["archive_sha256"] = archive;
-    }
-
-    write_private_json(stage / "qnx-host.json", receipt);
+    write_private_json(stage / "qnx-host.json", {{"schema", 1},
+                                                 {"component_sha256", pin},
+                                                 {"recipe", component},
+                                                 {"qnx_file_backend", capability},
+                                                 {"archive_sha256", archive}});
     require(!std::filesystem::exists(target), "Windows engine destination appeared");
     std::filesystem::rename(stage, target);
 

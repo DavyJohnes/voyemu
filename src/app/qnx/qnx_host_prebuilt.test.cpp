@@ -216,9 +216,9 @@ void installed_pin_tests(const std::filesystem::path &scratch) {
     }
 
     // Windows pins the runtime closure in its recipe. Two valid ZIP representations of the same
-    // closure must still install under the selected archive pin, regardless of the retained cache.
+    // closure must still install under the selected archive pin.
     const auto root = scratch / "windows";
-    const auto payload = root / ".local/toolchains/downloads/qnx-host/windows-file-backend-11.1.2";
+    const auto payload = root / "payload";
     ensure_private_directory(payload);
     Json files = Json::object();
 
@@ -236,7 +236,6 @@ void installed_pin_tests(const std::filesystem::path &scratch) {
                {{"schema", 1},
                 {"version", "11.1.2"},
                 {"engine_sha256", files.at("qemu-system-aarch64.exe").at("sha256")}}}}}};
-    const auto legacy = install_cached_windows_qnx_host(root, component, 0);
     write_qnx_host_asset(payload, root / "first.zip", false, "windows-x64");
     const auto first_pin = asset_pin(root / "first.zip");
     retained_asset(root, root / "first.zip", first_pin);
@@ -252,14 +251,12 @@ void installed_pin_tests(const std::filesystem::path &scratch) {
                                          install_cached_windows_qnx_host(root, component, 0,
                                                                          second_pin, true);
                                      }).starts_with("DOWNLOAD_OFFLINE:"),
-          "old valid Windows install and retained cache cannot bypass the new archive");
+          "old valid Windows install cannot bypass the new archive");
     retained_asset(root, root / "second.zip", second_pin);
     const auto second = install_cached_windows_qnx_host(root, component, 0, second_pin, true);
     const std::filesystem::path installed = second.at("directory").get<std::string>();
     const auto receipt = read_private_json(installed / "qnx-host.json");
-    check(first.at("directory") != second.at("directory") &&
-                  legacy.at("directory") != second.at("directory") &&
-                  second.at("cached") == false &&
+    check(first.at("directory") != second.at("directory") && second.at("cached") == false &&
                   receipt.at("archive_sha256") == second_pin.at("sha256") &&
                   sha256_file(installed / "qemu-system-aarch64.exe") ==
                           files.at("qemu-system-aarch64.exe").at("sha256").get<std::string>() &&
@@ -325,12 +322,10 @@ int main(int argc, char **argv) {
               "missing pin is pending");
         const Json published = {{"url", "https://example.invalid/qnx-host.zip"},
                                 {"sha256", std::string(64, 'a')}};
-        check(qnx_host_asset_missing(nullptr, false).find("not published yet") !=
-                              std::string::npos &&
-                      qnx_host_asset_missing(published, false).empty() &&
-                      qnx_host_asset_missing(nullptr, true).empty(),
-              "a pending pin without a cached engine is unavailable");
-        check(qnx_host_asset_missing(nullptr, false).find("src/dev/qnx/qnx-host-build.cmake") !=
+        check(qnx_host_asset_missing(nullptr).find("not published yet") != std::string::npos &&
+                      qnx_host_asset_missing(published).empty(),
+              "a pending pin is unavailable");
+        check(qnx_host_asset_missing(nullptr).find("src/dev/qnx/qnx-host-build.cmake") !=
                       std::string::npos,
               "the unavailable engine names its CMake recipe");
         {

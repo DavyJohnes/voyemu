@@ -193,16 +193,15 @@ int main(int argc, char **argv) {
             check(!std::filesystem::exists(scratch / ".local/toolchains"),
                   "refusal published nothing");
 
-            // While the prebuilt pin is pending and no engine is cached, deps reports the engine
-            // unavailable instead of running the source recipe.
+            // While the prebuilt pin is pending, deps reports the engine unavailable instead of
+            // running the source recipe.
             if (qnx_host_prebuilt_pin(qnx_host_catalog(), "windows_file_backend").is_null()) {
                 check(!qnx_host_unavailable(scratch).empty(), "pending Windows engine unavailable");
                 expect_throw(
                         [&] {
                             install_qnx_host(scratch, false, 0);
                         },
-                        "QNX_HOST_ASSET_MISSING",
-                        "deps without a published or cached Windows engine");
+                        "QNX_HOST_ASSET_MISSING", "deps without a published Windows engine");
                 check(!std::filesystem::exists(scratch / ".local/toolchains"),
                       "missing Windows engine started no recipe");
             }

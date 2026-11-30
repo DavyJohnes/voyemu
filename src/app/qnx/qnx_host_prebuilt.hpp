@@ -36,18 +36,18 @@ inline std::string qnx_host_asset_missing_reason() {
 }
 
 // Why deps cannot install the engine of this host, empty when it can: deps installs only the
-// published prebuilt engine or an engine already cached.
-inline std::string qnx_host_asset_missing(const Json &prebuilt, bool cached) {
-    if (!prebuilt.is_null() || cached) {
+// published prebuilt engine.
+inline std::string qnx_host_asset_missing(const Json &prebuilt) {
+    if (!prebuilt.is_null()) {
         return {};
     }
 
     return qnx_host_asset_missing_reason();
 }
 
-// A retained Windows cache keeps its recipe-only identity; published installs also name the
-// selected asset. Receipts retain the complete digests so a matching path prefix never accepts
-// another pin.
+// An installed engine is named by its recipe and the selected asset; an engine of an earlier
+// launcher without an asset keeps the recipe-only name. Receipts retain the complete digests so a
+// matching path prefix never accepts another pin.
 inline std::string qnx_host_cache_key(const std::string &component_sha256,
                                       const std::string &archive_sha256 = {}) {
     const Check require{"QNX_HOST"};

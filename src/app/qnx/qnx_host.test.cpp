@@ -26,6 +26,16 @@ static void check(bool ok, const char *message) {
     }
 }
 
+static std::string failure(const std::function<void()> &action) {
+    try {
+        action();
+    } catch (const std::exception &error) {
+        return error.what();
+    }
+
+    return {};
+}
+
 // Developer packaging only: unlike --source-root this verifies an existing installation and
 // never compiles QEMU. Two identical packages are not evidence of two independent builds.
 static Json pack_installed(const Json &catalog, const std::string &section,
@@ -77,8 +87,8 @@ static Json pack_installed(const Json &catalog, const std::string &section,
                   "installed Windows source directory differs");
             validate_installed_windows_source(directory, root, component);
         } else {
-            const auto verified = install_cached_windows_qnx_host(
-                    root, component, 0, archive.empty() ? Json() : Json{{"sha256", archive}});
+            const auto verified = install_cached_windows_qnx_host(root, component, 0,
+                                                                  Json{{"sha256", archive}}, false);
             check(verified.at("cached") == true && verified.at("directory") == directory.string(),
                   "existing pinned Windows installation required");
         }
@@ -498,111 +508,86 @@ int main(int argc, char **argv) {
                               .at("files")
                               .contains("licenses/libiconv/COPYING.LIB"),
               "Windows runtime retains dependency licenses");
-        const auto cache = root /
-                           ".local/toolchains/downloads/qnx-host/windows-file-backend-11.1.2";
-        ensure_private_directory(cache);
+        // The Windows engine comes only from its published asset, which the asset installer keeps
+        // in the asset cache; a ZIP of the fixture runtime stands in for it.
+        const auto payload = root / "windows-payload";
+        ensure_private_directory(payload);
         Json fixture = win;
         fixture["verified_runtime"]["files"] = Json::object();
 
         for (const auto *name : {"qemu-system-aarch64.exe", "libglib-2.0-0.dll", "libintl-8.dll",
                                  "libiconv-2.dll", "libpcre2-8-0.dll", "zlib1.dll"}) {
-            write_private_json(cache / name, Json{{"fixture", name}});
+            write_private_json(payload / name, Json{{"fixture", name}});
             fixture["verified_runtime"]["files"][name] = {
-                    {"sha256", sha256_file(cache / name)},
-                    {"bytes", std::filesystem::file_size(cache / name)}};
+                    {"sha256", sha256_file(payload / name)},
+                    {"bytes", std::filesystem::file_size(payload / name)}};
         }
 
         fixture["verified_runtime"]["qnx_file_backend"]["engine_sha256"] =
-                sha256_file(cache / "qemu-system-aarch64.exe");
-        const auto installed_windows = install_cached_windows_qnx_host(root, fixture, 0);
+                sha256_file(payload / "qemu-system-aarch64.exe");
+        const auto windows_asset = [&](const std::string &name) {
+            const auto asset = root / (name + ".zip");
+            write_qnx_host_asset(payload, asset, false, "windows-x64");
+            const Json pin{{"url", "https://example.invalid/" + name + ".zip"},
+                           {"sha256", sha256_file(asset)}};
+            ensure_private_directory(pinned_asset_cache(root));
+            std::filesystem::copy_file(asset,
+                                       pinned_asset_cache(root) /
+                                               (pin.at("sha256").get<std::string>() + ".blob"));
+
+            return pin;
+        };
+        const auto asset = windows_asset("windows");
+        check(failure([&] {
+                  install_cached_windows_qnx_host(root, fixture, 0, nullptr, true);
+              }).starts_with("QNX_HOST:"),
+              "Windows engine requires a published asset pin");
+        const auto installed_windows = install_cached_windows_qnx_host(root, fixture, 0, asset,
+                                                                       true);
         check(installed_windows.at("cached") == false &&
                       installed_windows.at("qnx_file_backend") ==
                               fixture.at("verified_runtime").at("qnx_file_backend"),
-              "Windows cached engine installs capability");
-        check(install_cached_windows_qnx_host(root, fixture, 0).at("cached") == true,
-              "Windows installed engine validates without rebuild");
+              "Windows engine asset installs capability");
+        check(install_cached_windows_qnx_host(root, fixture, 0, asset, true).at("cached") == true,
+              "Windows installed engine validates without reinstall");
         const std::filesystem::path installed_directory =
                 installed_windows.at("directory").get<std::string>();
         write_private_json(installed_directory / "zlib1.dll", Json{{"foreign", true}});
-        failed = false;
-        try {
-            install_cached_windows_qnx_host(root, fixture, 0);
-        } catch (...) {
-            failed = true;
-        }
-
-        check(failed, "changed installed DLL rejected");
+        check(!failure([&] {
+                   install_cached_windows_qnx_host(root, fixture, 0, asset, true);
+               }).empty(),
+              "changed installed DLL rejected");
         std::filesystem::remove_all(installed_directory);
-        write_private_json(cache / "foreign.dll", Json{{"foreign", true}});
-        failed = false;
-        try {
-            install_cached_windows_qnx_host(root, fixture, 0);
-        } catch (...) {
-            failed = true;
-        }
-
-        check(failed && !std::filesystem::exists(installed_directory),
-              "unselected runtime DLL rejected before publish");
-        std::filesystem::remove(cache / "foreign.dll");
-        const auto moved_cache = root / "moved-cache";
-        std::filesystem::rename(cache, moved_cache);
-        std::filesystem::create_directory_symlink(moved_cache, cache);
-        failed = false;
-        try {
-            install_cached_windows_qnx_host(root, fixture, 0);
-        } catch (...) {
-            failed = true;
-        }
-
-        check(failed && !std::filesystem::exists(installed_directory),
-              "linked runtime directory rejected");
-        std::filesystem::remove(cache);
-        std::filesystem::rename(moved_cache, cache);
-        const auto cache_parent = cache.parent_path(), moved_parent = root / "moved-cache-parent";
-        std::filesystem::rename(cache_parent, moved_parent);
-        std::filesystem::create_directory_symlink(moved_parent, cache_parent);
-        failed = false;
-        try {
-            install_cached_windows_qnx_host(root, fixture, 0);
-        } catch (...) {
-            failed = true;
-        }
-
-        check(failed && !std::filesystem::exists(installed_directory),
-              "linked runtime parent rejected");
-        std::filesystem::remove(cache_parent);
-        std::filesystem::rename(moved_parent, cache_parent);
-        install_cached_windows_qnx_host(root, fixture, 0);
+        write_private_json(payload / "foreign.dll", Json{{"foreign", true}});
+        const auto foreign = windows_asset("foreign");
+        check(!failure([&] {
+                   install_cached_windows_qnx_host(root, fixture, 0, foreign, true);
+               }).empty() &&
+                      !std::filesystem::exists(installed_directory),
+              "unselected runtime DLL of the asset rejected before publish");
+        std::filesystem::remove(payload / "foreign.dll");
+        install_cached_windows_qnx_host(root, fixture, 0, asset, true);
         const auto moved_install = root / "moved-install";
         std::filesystem::rename(installed_directory, moved_install);
         std::filesystem::create_directory_symlink(moved_install, installed_directory);
-        failed = false;
-        try {
-            install_cached_windows_qnx_host(root, fixture, 0);
-        } catch (...) {
-            failed = true;
-        }
-
-        check(failed, "linked installed engine directory rejected");
+        check(!failure([&] {
+                   install_cached_windows_qnx_host(root, fixture, 0, asset, true);
+               }).empty(),
+              "linked installed engine directory rejected");
         std::filesystem::remove(installed_directory);
         std::filesystem::remove_all(moved_install);
         auto wrong = fixture;
         wrong["verified_runtime"]["qnx_file_backend"]["engine_sha256"] = std::string(64, '0');
-        failed = false;
-        try {
-            install_cached_windows_qnx_host(root, wrong, 0);
-        } catch (...) {
-            failed = true;
-        }
-
-        check(failed, "capability cannot name a different engine");
-        // The engine version is recipe data: another version selects its own cache and directory.
+        check(!failure([&] {
+                   install_cached_windows_qnx_host(root, wrong, 0, asset, true);
+               }).empty(),
+              "capability cannot name a different engine");
+        // The engine version is recipe data: another version selects its own directory.
         auto upgraded = fixture;
         upgraded["version"] = "11.2.0";
         upgraded["verified_runtime"]["qnx_file_backend"]["version"] = "11.2.0";
-        const auto upgraded_cache = cache.parent_path() / "windows-file-backend-11.2.0";
-        std::filesystem::copy(cache, upgraded_cache);
-        const auto installed_upgrade = install_cached_windows_qnx_host(root, upgraded, 0);
+        const auto installed_upgrade = install_cached_windows_qnx_host(root, upgraded, 0, asset,
+                                                                       true);
         check(installed_upgrade.at("version") == "11.2.0" &&
                       std::filesystem::path(installed_upgrade.at("directory").get<std::string>())
                               .filename()
@@ -610,20 +595,6 @@ int main(int argc, char **argv) {
                               .starts_with("qnx-host-windows-11.2.0-"),
               "Windows engine version comes from its recipe");
         std::filesystem::remove_all(installed_upgrade.at("directory").get<std::string>());
-        std::filesystem::remove_all(upgraded_cache);
-        std::filesystem::rename(cache / "zlib1.dll", root / "external.dll");
-        std::filesystem::create_symlink(root / "external.dll", cache / "zlib1.dll");
-        failed = false;
-        try {
-            install_cached_windows_qnx_host(root, fixture, 0);
-        } catch (...) {
-            failed = true;
-        }
-
-        check(failed && !std::filesystem::exists(installed_directory),
-              "linked runtime payload rejected");
-        std::filesystem::remove(cache / "zlib1.dll");
-        std::filesystem::rename(root / "external.dll", cache / "zlib1.dll");
         const auto windows_binding = [&](const std::filesystem::path &base) {
             Json value{{"schema", 1},
                        {"qnx_qemu", (base / "qemu-system-aarch64.exe").string()},
@@ -1236,12 +1207,14 @@ int main(int argc, char **argv) {
 
         if (argc == 3 && std::string(argv[1]) == "--install-windows-cached") {
             const auto actual = std::filesystem::canonical(argv[2]);
-            const auto installed = install_cached_windows_qnx_host(actual, win, 0);
+            const auto prebuilt = qnx_host_prebuilt_pin(c, "windows_file_backend");
+            const auto installed = install_cached_windows_qnx_host(actual, win, 0, prebuilt, false);
             check(installed.at("ready") == true &&
                           installed.at("qnx_file_backend") ==
                                   win.at("verified_runtime").at("qnx_file_backend"),
                   "actual pinned Windows runtime installed");
-            check(install_cached_windows_qnx_host(actual, win, 0).at("cached") == true,
+            check(install_cached_windows_qnx_host(actual, win, 0, prebuilt, true).at("cached") ==
+                          true,
                   "actual pinned Windows runtime offline reuse");
             std::cout << installed.dump() << '\n';
         }

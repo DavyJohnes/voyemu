@@ -191,7 +191,7 @@ Json install_qnx_host_engine(const std::filesystem::path &root, bool offline,
 
 std::string qnx_host_unavailable(const std::filesystem::path &) {
     return qnx_host_asset_missing(
-            qnx_host_prebuilt_pin(qnx_host_catalog(), std::string(factory_recipe)), false);
+            qnx_host_prebuilt_pin(qnx_host_catalog(), std::string(factory_recipe)));
 }
 
 Json ensure_qnx_host_bindings(const std::filesystem::path &root, bool offline) {

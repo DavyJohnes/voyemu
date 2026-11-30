@@ -16,15 +16,11 @@ Json install_qnx_host_engine(const std::filesystem::path &root, bool offline,
     const auto &file_backend = qnx_host_catalog().at("windows_file_backend");
     const auto prebuilt = qnx_host_prebuilt_pin(qnx_host_catalog(), "windows_file_backend");
 
-    if (!prebuilt.is_null()) {
-        return install_cached_windows_qnx_host(root, file_backend, reserve, prebuilt, offline);
+    if (prebuilt.is_null()) {
+        throw VoyemuError("QNX_HOST_ASSET_MISSING", qnx_host_asset_missing_reason());
     }
 
-    if (const auto missing = qnx_host_unavailable(root); !missing.empty()) {
-        throw VoyemuError("QNX_HOST_ASSET_MISSING", missing);
-    }
-
-    return install_cached_windows_qnx_host(root, file_backend, reserve);
+    return install_cached_windows_qnx_host(root, file_backend, reserve, prebuilt, offline);
 }
 
 Json qnx_host_binding_view(const std::filesystem::path &, const Json &shared) {
@@ -35,20 +31,9 @@ Json qnx_host_binding_view(const std::filesystem::path &, const Json &shared) {
     return shared;
 }
 
-std::string qnx_host_unavailable(const std::filesystem::path &root) {
-    // An engine of the source recipe that a developer or CI run left in the cache stays usable;
-    // deps never runs that recipe on Windows.
-    const auto &file_backend = qnx_host_catalog().at("windows_file_backend");
-    const auto version = file_backend.at("version").get<std::string>();
-    const auto cache = root / ".local/toolchains/downloads/qnx-host" /
-                       ("windows-file-backend-" + version);
-    const auto installed_engine = root / ".local/toolchains" /
-                                  ("qnx-host-windows-" + version + "-" +
-                                   qnx_host_cache_key(sha256_bytes(file_backend.dump())));
-
-    return qnx_host_asset_missing(qnx_host_prebuilt_pin(qnx_host_catalog(), "windows_file_backend"),
-                                  std::filesystem::exists(cache) ||
-                                          std::filesystem::exists(installed_engine));
+std::string qnx_host_unavailable(const std::filesystem::path &) {
+    return qnx_host_asset_missing(
+            qnx_host_prebuilt_pin(qnx_host_catalog(), "windows_file_backend"));
 }
 
 Json ensure_qnx_host_bindings(const std::filesystem::path &root, bool offline) {
