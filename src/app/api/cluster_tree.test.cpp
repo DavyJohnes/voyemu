@@ -898,6 +898,8 @@ int main(int argc, char **argv) try {
     std::size_t deadline_checks = 0;
     bool verify_concurrent = false, parallel_supported = true, secondary_available = true,
          observer_epoch_changed = false, stop_during_read = false;
+    // A loaded host delays each cluster sample; a successful observation takes two of them.
+    auto cluster_sample_delay = std::chrono::milliseconds(0);
     const auto rendezvous = [&] {
         std::unique_lock lock(dispatch_mutex);
         ++arrivals;
@@ -938,6 +940,7 @@ int main(int argc, char **argv) try {
         }
 
         assert(operation.at("op") == "test_cluster_ui");
+        std::this_thread::sleep_for(cluster_sample_delay);
 
         if (verify_concurrent && controls == 0) {
             rendezvous();
@@ -1226,6 +1229,10 @@ int main(int argc, char **argv) try {
     scenario = "quiet";
     controls = 0;
     parallel_supported = false;
+    cluster_sample_delay = std::chrono::milliseconds(150);
+    // The old observer and epoch scenarios expect a cluster tree, unlike the bounded
+    // no-heartbeat request above.
+    combined["timeout_ms"] = 2500;
     const auto old_observer_reads = android_reads;
     const auto old_observer = api.call(combined).at("result");
     assert(android_reads == old_observer_reads && old_observer.at("cluster").at("status") == "ok");
@@ -1238,6 +1245,7 @@ int main(int argc, char **argv) try {
     assert(changed.at("cluster").at("status") == "ok" &&
            changed.at("multimedia")[0].at("error_code") == "TREE_STALE");
     observer_epoch_changed = false;
+    cluster_sample_delay = std::chrono::milliseconds(0);
     auto invalid = combined;
     invalid["screens"] = {"cluster", "cluster"};
     assert(api.call(invalid).at("error").at("code") == "TEST_ARGUMENT");
