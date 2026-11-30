@@ -1160,6 +1160,9 @@ public final class ObserverMain {
                                 long limit = sourceDeadline;
 
                                 if (limit != 0 && SystemClock.uptimeMillis() > limit + 1000) {
+                                    // A halted observer runs no cleanup; a view server left
+                                    // running would reject every later observer as foreign.
+                                    VIEW_SERVER.releaseBeforeHalt();
                                     Runtime.getRuntime().halt(124);
                                 }
 

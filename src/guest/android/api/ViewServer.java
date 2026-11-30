@@ -15,8 +15,9 @@ import java.util.Map;
 
 /** Only fixed read commands; no public port, shell, or arbitrary Binder endpoint. */
 final class ViewServer implements AutoCloseable {
-    private Object manager;
-    private int port;
+    private static final String OWNER = "/data/local/tmp/voyemu-ui-viewserver.owner";
+    private volatile Object manager;
+    private volatile int port;
     private volatile Socket updates;
     private volatile boolean closed;
     private java.util.function.Consumer<String> listener;
@@ -66,14 +67,32 @@ final class ViewServer implements AutoCloseable {
         manager = global.getMethod("getWindowManagerService").invoke(null);
         Class<?> type = Class.forName("android.view.IWindowManager");
 
+        String boot = bootId();
+
         if ((Boolean) type.getMethod("isViewServerRunning").invoke(manager)) {
-            throw new IllegalStateException("viewserver_owner_conflict");
+            // Never attach to an existing server. Stop it only when an observer of this boot
+            // started it and has exited without stopping it; any other server is foreign.
+            if (!ViewServerOwner.stale(read(OWNER), boot, ViewServer::processStart)) {
+                throw new IllegalStateException("viewserver_owner_conflict");
+            }
+
+            type.getMethod("stopViewServer").invoke(manager);
+
+            if ((Boolean) type.getMethod("isViewServerRunning").invoke(manager)) {
+                throw new IllegalStateException("viewserver_owner_conflict");
+            }
         }
 
-        // Do not attach to or stop an existing server. A bounded deterministic port set is
-        // guest-only.
+        // A bounded deterministic port set is guest-only.
         for (int candidate = 4939; candidate < 4947; ++candidate) {
             if ((Boolean) type.getMethod("startViewServer", int.class).invoke(manager, candidate)) {
+                int self = android.os.Process.myPid();
+                Long started = processStart(self);
+
+                if (boot != null && started != null) {
+                    writeOwner(ViewServerOwner.record(boot, self, started, candidate));
+                }
+
                 port = candidate;
                 watch();
                 GuestPhase.mark(
@@ -86,6 +105,72 @@ final class ViewServer implements AutoCloseable {
         }
 
         throw new IllegalStateException("viewserver_start_failed");
+    }
+
+    private static String read(String path) {
+        try {
+            byte[] bytes = java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(path));
+
+            return bytes.length > 4096 ? null : new String(bytes, StandardCharsets.US_ASCII);
+        } catch (java.io.IOException | SecurityException unavailable) {
+            return null;
+        }
+    }
+
+    private static String bootId() {
+        String id = read("/proc/sys/kernel/random/boot_id");
+
+        return id == null ? null : id.trim();
+    }
+
+    private static Long processStart(int pid) {
+        return ViewServerOwner.startTime(read("/proc/" + pid + "/stat"));
+    }
+
+    private static void writeOwner(String record) {
+        java.nio.file.Path target = java.nio.file.Paths.get(OWNER),
+                pending = java.nio.file.Paths.get(OWNER + "." + android.os.Process.myPid());
+
+        try {
+            java.nio.file.Files.write(pending, record.getBytes(StandardCharsets.US_ASCII));
+            java.nio.file.Files.move(
+                    pending, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } catch (java.io.IOException | SecurityException unavailable) {
+            // Without a record a later observer treats the server as foreign, as before.
+            try {
+                java.nio.file.Files.deleteIfExists(pending);
+            } catch (java.io.IOException | SecurityException ignored) {
+                // Best-effort cleanup of the pending record.
+            }
+        }
+    }
+
+    private static void removeOwner() {
+        try {
+            java.nio.file.Files.deleteIfExists(java.nio.file.Paths.get(OWNER));
+        } catch (java.io.IOException | SecurityException ignored) {
+            // A record of an exited owner lets the next observer release the server.
+        }
+    }
+
+    /**
+     * Stops the server this observer started, without the monitor, for a process that is about to
+     * halt while another thread may hold it.
+     */
+    void releaseBeforeHalt() {
+        Object owned = manager;
+
+        if (port == 0 || owned == null) {
+            return;
+        }
+
+        try {
+            Class.forName("android.view.IWindowManager").getMethod("stopViewServer").invoke(owned);
+            removeOwner();
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // checkstyle-allow IllegalCatch: the halt follows whatever the release throws
+            // The owner record lets the next observer release the server.
+        }
     }
 
     // A literal IPv4 loopback address needs no name resolution.
@@ -417,6 +502,7 @@ final class ViewServer implements AutoCloseable {
                 Class.forName("android.view.IWindowManager")
                         .getMethod("stopViewServer")
                         .invoke(manager);
+                removeOwner();
             } catch (ReflectiveOperationException ignored) {
                 // The window manager may already have stopped its view server.
             }
