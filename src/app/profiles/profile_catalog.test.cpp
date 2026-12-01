@@ -1957,7 +1957,9 @@ int main(int argc, char **argv) {
                                       "com.qinggan.app.launcher/com.qinggan.secondlauncher.activity.SecondMainActivity"},
                                      {"display", 1}})}),
               "A11 cold acceptance requires both exact OEM HOME activities");
-        check(a11.at("patches").size() == 41 && a11.at("components").size() == 13 &&
+        check(a11.at("patches").size() == 41 && a11.at("components").size() == 14 &&
+                      a11.at("components").at("qg-runtime-arm64") ==
+                              "components/qg-runtime-arm64" &&
                       a11.at("components").at("view-observation") ==
                               "components/view-observation" &&
                       a11.at("components").at("oem-power") == "components/oem-power" &&
@@ -2589,7 +2591,8 @@ int main(int argc, char **argv) {
                                                           "usb-gallery-port-metadata.json"})
                                    : it.key() == "Video"
                                            ? Json::array({"api30-gallery-arm64.json",
-                                                          "usb-video-port-metadata.json"})
+                                                          "usb-video-port-metadata.json",
+                                                          "api30-video-translated-runtime.json"})
                                    : it.key() == "Dvr"
                                            ? Json::array({"api30-dvr-arm64.json",
                                                           "api30-framework-libraries.json",
@@ -2624,7 +2627,11 @@ int main(int argc, char **argv) {
                                    : it.key() == "SystemUI"
                                            ? Json::array({"framework-libraries.json",
                                                           "api30-systemui-routing.json"})
-                                   : (it.key() == "VehicleAir" || it.key() == "VehicleSetting")
+                                   : it.key() == "VehicleAir"
+                                           ? Json::array(
+                                                     {"api30-vehicle-libraries.json",
+                                                      "api30-vehicle-air-translated-runtime.json"})
+                                   : it.key() == "VehicleSetting"
                                            ? Json::array({"api30-vehicle-libraries.json"})
                                    : it.key() == "ThirdScreen"
                                            ? Json::array({"framework-libraries.json",

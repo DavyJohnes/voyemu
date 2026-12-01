@@ -902,7 +902,9 @@ int main(int argc, char **argv) {
                 "api30-systemui-routing.json",
                 "api30-stock-statusbar.json",
                 "api30-thirdscreen-rear.json",
+                "api30-vehicle-air-translated-runtime.json",
                 "api30-vehicle-libraries.json",
+                "api30-video-translated-runtime.json",
                 "keymanager-contexts-api30.json",
                 "property-contexts-api30.json",
                 "music-optional-arm32.json",
@@ -1092,10 +1094,20 @@ int main(int argc, char **argv) {
         }
 
         for (const auto *name : {"VehicleAir", "VehicleSetting"}) {
-            if (free_profile.at("patches").at(name) !=
-                Json{{"input", "original:" + std::string(name)},
-                     {"type", "apk"},
-                     {"steps", Json::array({"api30-vehicle-libraries.json"})}}) {
+            // VehicleAir runs translated on an x86_64 guest and packages the ARM64 runtime there.
+            const bool translated = std::string_view(name) == "VehicleAir";
+            Json expected = {{"input", "original:" + std::string(name)}, {"type", "apk"}};
+
+            if (translated) {
+                expected["uses"] = Json::array({"component:qg-runtime-arm64"});
+            }
+
+            expected["steps"] = translated
+                                        ? Json::array({"api30-vehicle-libraries.json",
+                                                       "api30-vehicle-air-translated-runtime.json"})
+                                        : Json::array({"api30-vehicle-libraries.json"});
+
+            if (free_profile.at("patches").at(name) != expected) {
                 throw std::runtime_error("Free Vehicle actual original and library recipe differ");
             }
         }
