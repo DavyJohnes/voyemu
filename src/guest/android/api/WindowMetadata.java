@@ -187,16 +187,20 @@ final class WindowMetadata {
     }
 
     /**
-     * The fence of one observation: the identity and geometry of every window on the given displays
-     * or on no known display. Windows of other displays and transient window states, such as focus,
-     * draw state, visibility, obscuring and stacking order, are outside the fence, so an unrelated
-     * or cosmetic change does not cancel the read.
+     * The fence of one observation: the identity and geometry of every window with a surface, or
+     * with an unknown surface, on the given displays or on no known display. Windows of other
+     * displays, windows that show nothing because they have no surface, such as a hidden input
+     * method window that the system recreates for another display, and transient window states,
+     * such as focus, draw state, visibility, obscuring and stacking order, are outside the fence,
+     * so an unrelated or invisible change does not cancel the read. A window that gains a surface
+     * enters the fence and cancels it.
      */
     static String identities(Map<String, Window> windows, java.util.Set<Integer> displays) {
         StringBuilder result = new StringBuilder();
 
         for (Window window : windows.values()) {
-            if (window.display != null && !displays.contains(window.display)) {
+            if ((window.display != null && !displays.contains(window.display))
+                    || Boolean.FALSE.equals(window.hasSurface)) {
                 continue;
             }
 

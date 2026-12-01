@@ -167,7 +167,6 @@ public final class Api30WindowMetadataTest {
         String identity = WindowMetadata.identities(curtain, primary);
         dim.visible = false;
         dim.focusable = null;
-        dim.hasSurface = false;
         dim.obscured = true;
         dim.currentFocus = true;
         dim.order = 3;
@@ -180,6 +179,29 @@ public final class Api30WindowMetadataTest {
 
         if (identity.equals(WindowMetadata.identities(curtain, primary))) {
             throw new AssertionError("removed window escaped identity fence");
+        }
+
+        // A hidden input method window without a surface is recreated when another display takes
+        // focus; it shows nothing, so its replacement keeps the fence until it gains a surface.
+        ViewServer.Window hidden = new ViewServer.Window("40421", "InputMethod");
+        hidden.display = 0;
+        hidden.hasSurface = false;
+        curtain.put(hidden.hash, hidden);
+        String withHidden = WindowMetadata.identities(curtain, primary);
+        curtain.remove(hidden.hash);
+        ViewServer.Window recreated = new ViewServer.Window("961fde5", "InputMethod");
+        recreated.display = 0;
+        recreated.hasSurface = false;
+        curtain.put(recreated.hash, recreated);
+
+        if (!withHidden.equals(WindowMetadata.identities(curtain, primary))) {
+            throw new AssertionError("a recreated window without a surface cancelled the read");
+        }
+
+        recreated.hasSurface = true;
+
+        if (withHidden.equals(WindowMetadata.identities(curtain, primary))) {
+            throw new AssertionError("a window that gained a surface escaped the fence");
         }
     }
 
