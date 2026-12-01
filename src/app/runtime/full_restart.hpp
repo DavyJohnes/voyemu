@@ -1,5 +1,6 @@
 #pragma once
 #include "android_reboot.hpp"
+#include "error.hpp"
 #include "interguest_link.hpp"
 #include "model.hpp"
 #include <charconv>
@@ -130,7 +131,21 @@ inline Json run_full_restart(const Json &expected, const Json &before, Json rece
         actions.publish(receipt);
 
         while (actions.now_ms() < deadline) {
-            const auto observed = actions.observe();
+            Json observed;
+
+            try {
+                observed = actions.observe();
+            } catch (const std::exception &failure) {
+                // An SDK endpoint that is still unavailable after the cold start leaves the
+                // observation pending, so the verification keeps waiting within the deadline.
+                // A guest that exited or a different SDK target stays final.
+                if (message_code(failure.what()) != "ANDROID_IDENTITY_NOT_READY") {
+                    throw;
+                }
+
+                observed = Json{{"guest_acknowledged", false}};
+            }
+
             receipt["after"] = observed.value("boot", Json());
 
             if (actions.now_ms() < deadline && observed.value("guest_acknowledged", false) &&

@@ -33,10 +33,12 @@ int main() try {
 
     for (const std::string scenario :
          {"success", "qnx_stop_failure", "android_stop_failure", "partial_android", "partial_qnx",
-          "restore", "no_ack", "late_ack"}) {
+          "restore", "no_ack", "late_ack", "identity_pending", "identity_pending_until_deadline",
+          "identity_mismatch", "guest_exit"}) {
         std::int64_t now = 0;
         std::vector<std::string> calls;
         std::vector<Json> receipts;
+        std::string failure;
         unsigned reads = 0;
         FullRestartActions actions;
         actions.now_ms = [&] {
@@ -72,6 +74,28 @@ int main() try {
             ++reads;
             auto b = after;
 
+            // A cold SDK start can leave its adb or console endpoint unavailable for one probe.
+            if (scenario == "identity_pending" && reads <= 3) {
+                throw std::runtime_error(
+                        "ANDROID_IDENTITY_NOT_READY: owned SDK endpoint unavailable");
+            }
+
+            if (scenario == "identity_pending_until_deadline") {
+                throw std::runtime_error(
+                        "ANDROID_IDENTITY_NOT_READY: owned SDK endpoint unavailable");
+            }
+
+            // A successfully read different target and a guest exit are final.
+            if (scenario == "identity_mismatch") {
+                throw std::runtime_error(
+                        "ANDROID_IDENTITY_MISMATCH: SDK target is not this owned boot");
+            }
+
+            if (scenario == "guest_exit") {
+                throw std::runtime_error(
+                        "SESSION_RESTART_GUEST: a restarted guest exited or shutdown was requested");
+            }
+
             if (scenario == "partial_android") {
                 b["qnx"] = before.at("qnx");
             }
@@ -97,13 +121,19 @@ int main() try {
             validate_restart_complete(result, expected);
         } catch (const std::exception &e) {
             failed = true;
-            assert(std::string(e.what()).starts_with("SESSION_RESTART_UNKNOWN:"));
+            failure = e.what();
+            assert(failure.starts_with("SESSION_RESTART_UNKNOWN:"));
         }
 
-        if (scenario == "success") {
+        if (scenario == "success" || scenario == "identity_pending") {
             assert(!failed && calls == std::vector<std::string>({"stop_qnx", "stop_android",
                                                                  "start_android", "start_qnx"}));
             assert(receipts.back().at("status") == "completed");
+
+            if (scenario == "identity_pending") {
+                assert(reads == 4 && receipts.back().at("guest_acknowledged") == true &&
+                       receipts.back().at("accepted") == true);
+            }
         } else {
             assert(failed && receipts.back().at("status") == "unknown" &&
                    receipts.back().at("accepted") == false);
@@ -115,6 +145,16 @@ int main() try {
             if (scenario == "android_stop_failure") {
                 assert(calls.size() == 2 && receipts.back().at("stopped").at("qnx") == true &&
                        receipts.back().at("stopped").at("android") == false);
+            }
+
+            if (scenario == "identity_pending_until_deadline") {
+                // The verification kept waiting; the deadline, not one probe, ended it.
+                assert(reads > 1 &&
+                       failure.starts_with("SESSION_RESTART_UNKNOWN: SESSION_RESTART_DEADLINE:"));
+            }
+
+            if (scenario == "identity_mismatch" || scenario == "guest_exit") {
+                assert(reads == 1);
             }
         }
 
