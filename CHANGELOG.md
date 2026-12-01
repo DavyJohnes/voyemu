@@ -2,6 +2,10 @@
 
 English | [Русский](CHANGELOG.ru.md) | [README](README.md)
 
+## Unreleased
+
+**IMPORTANT: PASSION MACHINES MUST BE REBUILT.** Before rebuilding, run `voyemu fetch passion-11-russian-20260403-2.1.4.80` with the OTA again. The QNX cluster now needs `tz.mbn` from the OTA, which earlier imports and machines do not contain. Then run `voyemu build passion-11-russian-20260403-2.1.4.80` again for every Passion machine.
+
 ## 1.0.0-beta5 — 2026-12-01
 
 Beta5 installs every part of Voyemu that is built in CI the same way on macOS, Linux and Windows. The launcher no longer builds anything on the user's machine. On Free 6.0.3, the QNX cluster plays the OEM startup sequence again.
