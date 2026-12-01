@@ -8,11 +8,22 @@ The Russian firmware Free Sport+ 2026-03-18 RC1 on Android 11. The profile takes
 
 | Item | Value |
 | --- | --- |
-| Android | 11, API 30, arm64 system image |
+| Android | 11, API 30, arm64 or x86_64 system image, see [build targets](#build-targets) |
 | Emulator memory | 4096 MiB |
 | Cluster | None |
 | Steering wheel | `free-2024` |
 | Development kernel | `qinggan-11` |
+
+## Build targets
+
+The profile declares two [build targets](../how/profiles-machines.md#build-targets) that use the same OEM inputs and recipes. `build` takes the target of the host processor: `arm` on Apple Silicon, `x86` on a host with an x86_64 processor; the pinned Android Emulator boots neither on the other host, see [guests](../how/guests.md).
+
+| Target | Android ABI | Android base | Development kernel |
+| --- | --- | --- | --- |
+| `arm` | `arm64-v8a` | API 30 `default` arm64 | `qinggan-11` |
+| `x86` | `x86_64` | API 30 `default` x86_64 r11 | `qinggan-11` x86_64, `kernel-qinggan-11-x86_64` |
+
+The `x86` target needs hardware acceleration and prepares the x86_64 base on its running guest like the `arm` target. The ARM code of the firmware runs through the pinned Native Bridge of the base; preparation adds the ARM64 Voyemu NVRAM runtime to the OEM VehicleAir and Video applications, which run translated, and installs the x86_64 builds of the Voyemu native components. The cluster, when the profile has one, is the same on both targets.
 
 ## OEM inputs
 

@@ -1,6 +1,6 @@
 # Guests and the interguest link
 
-A session runs up to two guests: Android for the multimedia and QNX for the cluster. Both are the vehicle's own firmware with the adaptations of the profile; the host connects them as the vehicle does and draws their screens in one [window](window.md). In the code the two guests are `GuestAndroid` and `GuestQnx`. Both guests are arm64, so on an x64 host they run in software emulation.
+A session runs up to two guests: Android for the multimedia and QNX for the cluster. Both are the vehicle's own firmware with the adaptations of the profile; the host connects them as the vehicle does and draws their screens in one [window](window.md). In the code the two guests are `GuestAndroid` and `GuestQnx`. The QNX guest is arm64 and runs with hardware acceleration on Apple Silicon and in software emulation on an x64 host. The pinned Android Emulator runs only an Android guest of the host processor ABI: arm64-v8a on Apple Silicon and x86_64 on an x64 host; it refuses an arm64 Android guest on an x64 host. On an x64 host the multimedia therefore needs a profile with an x86_64 [build target](profiles-machines.md#build-targets), whose guest runs the ARM code of the firmware through Native Bridge.
 
 ## GuestAndroid
 
