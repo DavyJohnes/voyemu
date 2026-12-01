@@ -356,6 +356,65 @@ int main(int argc, char **argv) {
                     "Passion cached-only failure changed inputs or installed tools");
         }
 
+        std::filesystem::remove(wrong_cache);
+        // The profile declares its own originals: a profile that locates the OSM plans of its
+        // TrustZone image names six roles, and the descriptor guard follows the declaration.
+        Json six = passion;
+        six["originals"]["tz.mbn"] = {
+                {"file", "tz.mbn"},
+                {"bytes", 3186238},
+                {"sha256", "6dcc467f7a9a35a173e4cc7c39c98d9b29c52646a8e41c0e9f3f4579c787839e"},
+                {"acquisition", {{"kind", "raw-tar-member"}, {"member", "otaPack/tz.mbn"}}}};
+        six["trustzone_osm"] = {{"original", "tz.mbn"},
+                                {"level_table", 472786640},
+                                {"corner_table", 472792560},
+                                {"chip", 1}};
+        write_private_json(passion_directory / "profile-qnx.json", six);
+        passion_missing = false;
+        try {
+            materialize_qnx_originals(root, passion_id, true);
+        } catch (const std::exception &error) {
+            passion_error = error.what();
+            passion_missing = passion_error.starts_with("QNX_ORIGINALS_MISSING:");
+        }
+
+        if (!passion_missing) {
+            throw std::runtime_error("Six-role Passion descriptor rejected by the role guard: " +
+                                     passion_error);
+        }
+
+        // A role the profile does not declare, a plan without its original and a plan that names
+        // another original are still rejected.
+        for (unsigned variant = 0; variant < 3; ++variant) {
+            auto bad = six;
+
+            if (variant == 0) {
+                bad.erase("trustzone_osm");
+            }
+
+            if (variant == 1) {
+                bad["originals"].erase("tz.mbn");
+            }
+
+            if (variant == 2) {
+                bad["trustzone_osm"]["original"] = "other.mbn";
+            }
+
+            write_private_json(passion_directory / "profile-qnx.json", bad);
+            bool denied = false;
+            try {
+                materialize_qnx_originals(root, passion_id, true);
+            } catch (const std::exception &error) {
+                denied = std::string(error.what()).starts_with("QNX_ORIGINALS_PROFILE:");
+            }
+
+            if (!denied) {
+                throw std::runtime_error("Passion descriptor differs from its declared originals");
+            }
+        }
+
+        write_private_json(passion_directory / "profile-qnx.json", passion);
+
         const auto inputs = root / ".local/profiles/fixture", qnx = inputs / "qnx";
         ensure_private_directory(qnx);
 

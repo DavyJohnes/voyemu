@@ -12,6 +12,7 @@
 #include "qnx_adapter.hpp"
 #include "qnx_originals_directory.hpp"
 #include "qnx_qinggan11.hpp"
+#include "qnx_runtime_layout.hpp"
 #include "qnx_update_import.hpp"
 #include "quickboot.hpp"
 #include <fstream>
@@ -199,23 +200,27 @@ Json materialize_qnx_originals(const std::filesystem::path &root, std::string_vi
     const auto *adapter = adapter_name.empty() ? nullptr : &qnx_adapter(adapter_name);
 
     if (adapter && adapter->platform == QnxGuestPlatform::passion) {
-        // The five owner-update roles come from the profile; the host image is the one the
-        // Passion adapter is built for.
+        // The owner-update roles come from the profile: the originals of the Passion adapter and,
+        // when the profile locates the OSM plans of its TrustZone image, that image, which the
+        // plan names; the host image is the one the Passion adapter is built for.
         const auto originals = config.value("originals", Json{});
         const auto update = config.value("update", Json{});
-        bool roles = originals.is_object() && originals.size() == 5;
+        const auto roles = qnx_profile_originals(config);
+        const auto &plan = config.value("trustzone_osm", Json{});
+        bool described = originals.is_object() && originals.size() == roles.size() &&
+                         (plan.is_null() ||
+                          (plan.is_object() && plan.value("original", Json{}) == roles.back()));
 
-        for (const auto *role : {"mifs_hyp_la.img", "mifs_recovery_hyp_la.img", "ifs2_la.img",
-                                 "ifs2_recovery_la.img", "system_la.img"}) {
-            const auto entry = roles ? originals.value(role, Json{}) : Json{};
-            roles = roles && entry.is_object() && entry.value("file", Json{}) == role &&
-                    entry.value("bytes", Json{}).is_number_unsigned() &&
-                    entry.value("sha256", Json{}).is_string() &&
-                    sha(entry.at("sha256").get<std::string>());
+        for (const auto &role : roles) {
+            const auto entry = described ? originals.value(role, Json{}) : Json{};
+            described = described && entry.is_object() && entry.value("file", Json{}) == role &&
+                        entry.value("bytes", Json{}).is_number_unsigned() &&
+                        entry.value("sha256", Json{}).is_string() &&
+                        sha(entry.at("sha256").get<std::string>());
         }
 
         if (config.value("schema", 0) != 1 || config.value("status", Json{}) != "incomplete" ||
-            config.value("hardware_adapter", Json{}) != "sa8155-passion-21480" || !roles ||
+            config.value("hardware_adapter", Json{}) != "sa8155-passion-21480" || !described ||
             originals.at("mifs_hyp_la.img").at("sha256") !=
                     std::string(qnx_adapter(QnxGuestAdapter::sa8155_passion_21480).hyp_sha256) ||
             originals.at("mifs_hyp_la.img").at("bytes") !=
@@ -225,7 +230,8 @@ Json materialize_qnx_originals(const std::filesystem::path &root, std::string_vi
             !sha(update.at("sha256").get<std::string>())) {
             throw VoyemuError(
                     "QNX_ORIGINALS_PROFILE",
-                    "exact incomplete Passion owner-update five-role descriptor required");
+                    "exact incomplete Passion owner-update descriptor of the declared originals "
+                    "required");
         }
 
         const auto definition_pin = sha256_file(definition);
@@ -272,8 +278,12 @@ Json materialize_qnx_originals(const std::filesystem::path &root, std::string_vi
             }
         }
 
-        return {{"schema", 1},    {"originals_materialized", 0}, {"cached", true},
-                {"native", true}, {"vehicle_modified", false},   {"originals_verified", 5}};
+        return {{"schema", 1},
+                {"originals_materialized", 0},
+                {"cached", true},
+                {"native", true},
+                {"vehicle_modified", false},
+                {"originals_verified", originals.size()}};
     }
 
     if (config.at("schema") != 1 ||

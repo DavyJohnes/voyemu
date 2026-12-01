@@ -6,6 +6,8 @@ English | [Русский](CHANGELOG.ru.md) | [README](README.md)
 
 **Passion machines prepared with beta5 keep starting as in beta5; they do not need a rebuild.** The new guest content of the Passion QNX cluster — the SMEM v12 image with its WONCE pointer, the OSM frequency tables derived from the TrustZone image, the unused firmware memory ranges returned to the guest, the startupmgr patches, the QNET relay and the QNX startup script in the boot image — is prepared only into machines that are built anew. The launcher takes the QNX image roles of a Passion machine from the machine's own metadata: `wonce.img` and `apss-hm.img` are required, checked and mapped as RAM windows only when the machine carries them. A beta5 machine carries neither, so its fifteen QNX images stay valid and it maps no window; metadata that names an unknown role or lacks a required one still stops with `QNX_LAYOUT`.
 
+To get the new cluster work, run `voyemu fetch passion-11-russian-20260403-2.1.4.80` with the OTA again: the profile now imports `tz.mbn` from it, and `fetch` and `build` accept exactly the originals the profile declares, six for Passion. Then run `voyemu build passion-11-russian-20260403-2.1.4.80` again.
+
 ## 1.0.0-beta5 — 2026-12-01
 
 Beta5 installs every part of Voyemu that is built in CI the same way on macOS, Linux and Windows. The launcher no longer builds anything on the user's machine. On Free 6.0.3, the QNX cluster plays the OEM startup sequence again.
