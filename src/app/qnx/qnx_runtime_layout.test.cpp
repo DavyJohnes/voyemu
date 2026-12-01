@@ -33,40 +33,66 @@ int main() try {
                                scoped_profile = "test-qinggan11-scoped";
     const auto passion = qnx_runtime_layout("sa8155-passion-21480");
 
-    assert(passion.memory_mib == 11713 && passion.images.size() == 16 &&
-           passion.loaders.size() == 16 && passion.projection.is_null() && passion.profile.empty());
+    // The bare adapter layout is the machine of the first guest build: fifteen images and no RAM
+    // window. The window images are roles of a machine that its own metadata selects below.
+    assert(passion.memory_mib == 11713 && passion.images.size() == 15 &&
+           passion.loaders.size() == 16 && passion.projection.is_null() &&
+           passion.profile.empty() && passion.windows.empty() &&
+           std::none_of(passion.images.begin(), passion.images.end(), [](const auto &image) {
+               return image == "wonce.img" || image == "apss-hm.img";
+           }));
+    assert(qnx_ram_window_arguments(passion, [](const std::string &name) {
+               return "/m/qnx/" + name;
+           }).empty());
 
-    // The vehicle gateway contract is a pinned machine part, never loaded into guest memory, and
-    // a RAM window is mapped, never loaded.
-    for (const auto *part : {"someip-gateway.json", "wonce.img"}) {
-        assert(std::find(passion.images.begin(), passion.images.end(), part) !=
-                       passion.images.end() &&
-               std::none_of(passion.loaders.begin(), passion.loaders.end(),
-                            [&](const auto &loader) {
-                                return loader.first == part;
-                            }));
-    }
+    // The vehicle gateway contract is a pinned machine part, never loaded into guest memory.
+    assert(std::find(passion.images.begin(), passion.images.end(), "someip-gateway.json") !=
+                   passion.images.end() &&
+           std::none_of(passion.loaders.begin(), passion.loaders.end(), [&](const auto &loader) {
+               return loader.first == "someip-gateway.json";
+           }));
 
-    // TrustZone publishes the SMEM target info pointer in TCSR; WONCE shows it at that address.
-    assert(passion.windows == std::vector<QnxRamWindow>({{"wonce.img", "0x1f00000", 0x100000}}) &&
+    // A machine that carries the WONCE image maps it where TrustZone publishes the SMEM target
+    // info pointer in TCSR; the window is mapped, never loaded.
+    Json derived = {{"hardware_adapter", "sa8155-passion-21480"},
+                    {"images", {{"wonce.img", Json::object()}}}};
+    const auto wonce = qnx_runtime_layout(passion_profile, derived);
+    assert(wonce.images.size() == 16 && wonce.images.back() == "wonce.img" &&
+           wonce.originals == passion.originals && wonce.loaders == passion.loaders &&
+           wonce.windows == std::vector<QnxRamWindow>({{"wonce.img", "0x1f00000", 0x100000}}) &&
            qnx_passion_wonce_addr == 0x1f00000 && qnx_passion_wonce_bytes == 0x100000);
-    assert(qnx_ram_window_arguments(passion,
+    assert(qnx_ram_window_arguments(wonce,
                                     [](const std::string &name) {
                                         return "/m/qnx/" + name;
                                     }) ==
            std::vector<std::string>({"-device", "voyemu-ram-window,file=/m/qnx/wonce.img,"
                                                 "size=0x100000,addr=0x1f00000,share=off"}));
-    assert(qnx_runtime_layout("sa8155-qinggan09").windows.empty());
-    // A source build that derived the OSM tables from the imported TrustZone image carries the
-    // image role; the layout then names the original and maps the APSS_HM window.
-    Json derived = {{"hardware_adapter", "sa8155-passion-21480"},
-                    {"images", {{"apss-hm.img", Json::object()}}}};
+    // A source build that derived the OSM tables from the imported TrustZone image carries that
+    // image role too; the layout then names the original and maps the APSS_HM window.
+    derived["images"]["apss-hm.img"] = Json::object();
     const auto osm = qnx_runtime_layout(passion_profile, derived);
     assert(osm.originals.back() == "tz.mbn" &&
-           osm.originals.size() == passion.originals.size() + 1 &&
+           osm.originals.size() == passion.originals.size() + 1 && osm.images.size() == 17 &&
            osm.images.back() == "apss-hm.img" && osm.windows.size() == 2 &&
            osm.windows.back() == QnxRamWindow({"apss-hm.img", "0x17800000", 0xd00000}) &&
            qnx_sa8155_apss_hm_address == 0x17800000 && qnx_sa8155_apss_hm_bytes == 0xd00000);
+    assert(qnx_ram_window_arguments(osm,
+                                    [](const std::string &name) {
+                                        return "/m/qnx/" + name;
+                                    }) ==
+           std::vector<std::string>({"-device",
+                                     "voyemu-ram-window,file=/m/qnx/wonce.img,size=0x100000,"
+                                     "addr=0x1f00000,share=off",
+                                     "-device",
+                                     "voyemu-ram-window,file=/m/qnx/apss-hm.img,size=0xd00000,"
+                                     "addr=0x17800000,share=off"}));
+    // Each window follows its own image: the OSM tables without the WONCE image map APSS_HM only.
+    derived["images"].erase("wonce.img");
+    const auto tables = qnx_runtime_layout(passion_profile, derived);
+    assert(tables.images.size() == 16 && tables.images.back() == "apss-hm.img" &&
+           tables.originals.back() == "tz.mbn" &&
+           tables.windows == std::vector<QnxRamWindow>({{"apss-hm.img", "0x17800000", 0xd00000}}));
+    assert(qnx_runtime_layout("sa8155-qinggan09").windows.empty());
     derived["hardware_adapter"] = "sa8155-qinggan09";
     assert(qnx_runtime_layout(qinggan09_profile, derived).windows.empty());
     const auto profiles = std::filesystem::path(__FILE__)
@@ -87,16 +113,11 @@ int main() try {
 
         std::ifstream input(file);
         const auto definition = Json::parse(input);
-        auto layout = qnx_runtime_layout(definition.at("hardware_adapter").get<std::string>());
+        const auto declared = qnx_profile_originals(definition);
 
-        // A profile that locates the OSM plans of its TrustZone image imports that image too.
-        if (definition.contains("trustzone_osm")) {
-            layout.originals.push_back("tz.mbn");
-        }
+        assert(definition.at("originals").size() == declared.size());
 
-        assert(definition.at("originals").size() == layout.originals.size());
-
-        for (const auto &original : layout.originals) {
+        for (const auto &original : declared) {
             const auto &item = definition.at("originals").at(original);
             assert(item.at("file") == original &&
                    item.at("sha256").get<std::string>().size() == 64);
@@ -116,9 +137,89 @@ int main() try {
                 {"file", "qnx/" + image}, {"bytes", 1}, {"sha256", std::string(64, 'a')}};
     }
 
+    // The machine of the first guest build validates with its fifteen images and maps no window.
     const auto passion_portable = qnx_portable_layout(passion_profile, passion_metadata);
     assert(passion_portable.loaders == passion.loaders &&
+           passion_portable.images == passion.images && passion_portable.windows.empty() &&
            passion_portable.profile == passion_profile);
+    // Each later guest build adds its window image; a present one is validated and mapped, an
+    // absent one neither expected nor mapped.
+    auto wonce_metadata = passion_metadata;
+    wonce_metadata["images"]["wonce.img"] = {
+            {"file", "qnx/wonce.img"}, {"bytes", 1}, {"sha256", std::string(64, 'a')}};
+    const auto wonce_portable = qnx_portable_layout(passion_profile, wonce_metadata);
+    assert(wonce_portable.images.size() == 16 && wonce_portable.images.back() == "wonce.img" &&
+           wonce_portable.loaders == passion.loaders &&
+           wonce_portable.originals == passion.originals &&
+           wonce_portable.windows ==
+                   std::vector<QnxRamWindow>({{"wonce.img", "0x1f00000", 0x100000}}));
+    auto osm_metadata = wonce_metadata;
+    osm_metadata["images"]["apss-hm.img"] = {
+            {"file", "qnx/apss-hm.img"}, {"bytes", 1}, {"sha256", std::string(64, 'a')}};
+    const auto osm_portable = qnx_portable_layout(passion_profile, osm_metadata);
+    assert(osm_portable.images.size() == 17 && osm_portable.originals.back() == "tz.mbn" &&
+           osm_portable.loaders == passion.loaders &&
+           osm_portable.windows ==
+                   std::vector<QnxRamWindow>({{"wonce.img", "0x1f00000", 0x100000},
+                                              {"apss-hm.img", "0x17800000", 0xd00000}}));
+    osm_metadata["images"].erase("wonce.img");
+    const auto tables_portable = qnx_portable_layout(passion_profile, osm_metadata);
+    assert(tables_portable.images.size() == 16 && tables_portable.images.back() == "apss-hm.img" &&
+           tables_portable.windows ==
+                   std::vector<QnxRamWindow>({{"apss-hm.img", "0x17800000", 0xd00000}}));
+    // A present window image is held to the same fixed descriptor as every other role.
+    const Json descriptor{
+            {"file", "qnx/wonce.img"}, {"bytes", 1}, {"sha256", std::string(64, 'a')}};
+    std::vector<Json> malformed;
+    auto without = [](Json item, const char *key) {
+        item.erase(key);
+
+        return item;
+    };
+    malformed.push_back(without(descriptor, "sha256"));
+    auto item = descriptor;
+    item["file"] = "qnx/other.img";
+    malformed.push_back(item);
+    item = descriptor;
+    item["bytes"] = 1.5;
+    malformed.push_back(item);
+    item = descriptor;
+    item["bytes"] = 0;
+    malformed.push_back(item);
+    item = descriptor;
+    item["sha256"] = "a";
+    malformed.push_back(item);
+
+    for (const auto &bad_image : malformed) {
+        auto bad = passion_metadata;
+        bad["images"]["wonce.img"] = bad_image;
+        rejects([&] {
+            qnx_portable_layout(passion_profile, bad);
+        });
+    }
+
+    // A window image never stands in for a required role, and no unknown role is accepted next
+    // to the window images: the set of roles stays exact.
+    auto swapped = passion_metadata;
+    swapped["images"].erase("early-l2.bin");
+    swapped["images"]["wonce.img"] = {
+            {"file", "qnx/wonce.img"}, {"bytes", 1}, {"sha256", std::string(64, 'a')}};
+    rejects([&] {
+        qnx_portable_layout(passion_profile, swapped);
+    });
+    auto unknown = osm_metadata;
+    unknown["images"]["other.img"] = {
+            {"file", "qnx/other.img"}, {"bytes", 1}, {"sha256", std::string(64, 'a')}};
+    rejects([&] {
+        qnx_portable_layout(passion_profile, unknown);
+    });
+    swapped = wonce_metadata;
+    swapped["images"].erase("hyp-hvf.img");
+    swapped["images"]["apss-hm.img"] = {
+            {"file", "qnx/apss-hm.img"}, {"bytes", 1}, {"sha256", std::string(64, 'a')}};
+    rejects([&] {
+        qnx_portable_layout(passion_profile, swapped);
+    });
     assert(qnx_portable_layout(qinggan09_profile, passion_metadata).adapter == passion.adapter);
     assert(qnx_runtime_layout(passion_profile, Json::object()).adapter == "sa8155-qinggan09");
     Json passion_launch;

@@ -74,6 +74,9 @@ inline QnxRuntimeLayout qnx_runtime_layout(std::string_view adapter) {
     }
 
     if (spec->platform == QnxGuestPlatform::passion) {
+        // The machine of the first guest build: fifteen images and no RAM window. The window
+        // images of the later guest builds are roles of the machine that carries them, which the
+        // metadata overload below adds.
         QnxRuntimeLayout layout{std::string(adapter),
                                 {"mifs_hyp_la.img", "ifs2_la.img", "system_la.img",
                                  "mifs_recovery_hyp_la.img", "ifs2_recovery_la.img"},
@@ -82,7 +85,7 @@ inline QnxRuntimeLayout qnx_runtime_layout(std::string_view adapter) {
                                  "synthetic-gpt.bin", "gpt-primary.bin", "gpt-backup.bin",
                                  "qnx-ipl-virt.bin", "qnx-ifs2-restore.bin",
                                  "system-parts/part-0.img", "system-parts/part-1.img",
-                                 "system-parts/part-2.img", "someip-gateway.json", "wonce.img"},
+                                 "system-parts/part-2.img", "someip-gateway.json"},
                                 {{"smem.bin", "0x86000000"},
                                  {"host-native-lzo.bin", "0x90000000"},
                                  {"host-native-lzo.bin", "0xe4d00000"},
@@ -104,8 +107,6 @@ inline QnxRuntimeLayout qnx_runtime_layout(std::string_view adapter) {
                                 nullptr,
                                 nullptr,
                                 11713};
-        // TrustZone publishes the SMEM target info pointer in TCSR; WONCE shows it there.
-        layout.windows.push_back({"wonce.img", "0x1f00000", 0x100000});
 
         return layout;
     }
@@ -138,6 +139,20 @@ inline QnxRuntimeLayout qnx_runtime_layout(std::string_view adapter) {
     return layout;
 }
 
+// The originals that the profile-qnx.json of an adapter declares: those of its layout and, when
+// the profile locates the OSM plans of its TrustZone image, that image, which preparation turns
+// into the APSS_HM image role.
+inline std::vector<std::string> qnx_profile_originals(const Json &definition) {
+    auto originals =
+            qnx_runtime_layout(definition.at("hardware_adapter").get<std::string>()).originals;
+
+    if (definition.contains("trustzone_osm")) {
+        originals.push_back("tz.mbn");
+    }
+
+    return originals;
+}
+
 inline QnxRuntimeLayout qnx_runtime_layout(std::string_view profile, const Json &metadata) {
     // The hardware adapter of the metadata selects the layout; the profile id selects nothing.
     const auto adapter = metadata.value("hardware_adapter", std::string("sa8155-qinggan09"));
@@ -147,13 +162,25 @@ inline QnxRuntimeLayout qnx_runtime_layout(std::string_view profile, const Json 
     const auto &spec = qnx_adapter(adapter);
     const bool free = spec.platform == QnxGuestPlatform::qinggan11;
 
-    // The OSM tables come from the imported TrustZone image when the profile declares where its
-    // plans are; preparation then adds the image role, which every later metadata carries.
+    // The window images are roles of the machine that carries them. TrustZone publishes the SMEM
+    // target info pointer in TCSR and WONCE shows it there; the OSM tables come from the imported
+    // TrustZone image when the profile declares where its plans are. Preparation adds both roles
+    // to every machine it builds; a machine of an earlier guest build carries neither, names no
+    // TrustZone original and maps no window.
     if (spec.platform == QnxGuestPlatform::passion && metadata.contains("images") &&
-        metadata.at("images").is_object() && metadata.at("images").contains("apss-hm.img")) {
-        layout.originals.push_back("tz.mbn");
-        layout.images.push_back("apss-hm.img");
-        layout.windows.push_back({"apss-hm.img", "0x17800000", 0xd00000});
+        metadata.at("images").is_object()) {
+        const auto &images = metadata.at("images");
+
+        if (images.contains("wonce.img")) {
+            layout.images.push_back("wonce.img");
+            layout.windows.push_back({"wonce.img", "0x1f00000", 0x100000});
+        }
+
+        if (images.contains("apss-hm.img")) {
+            layout.originals.push_back("tz.mbn");
+            layout.images.push_back("apss-hm.img");
+            layout.windows.push_back({"apss-hm.img", "0x17800000", 0xd00000});
+        }
     }
 
     if (free && (!metadata.contains("mcu_projection") ||
@@ -220,6 +247,9 @@ inline QnxRuntimeLayout qnx_portable_layout(std::string_view profile, const Json
                                      ? (layout.projection.is_null() ? 3U : 4U)
                                      : (layout.projection.is_null() ? 2U : 4U);
 
+    // The layout names the required roles and the window roles that the metadata itself carries,
+    // so the count matches only when the set is exact: a machine without the window images
+    // validates, an unknown or missing role does not.
     if (metadata.size() != base_fields +
                                    (layout.simulated_initial_native_state.is_null() ? 0U : 1U) +
                                    (layout.interguest_network.is_null() ? 0U : 1U) +
