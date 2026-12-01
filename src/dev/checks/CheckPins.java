@@ -225,7 +225,7 @@ public final class CheckPins {
             problems.add(where + ": needs a license");
         }
 
-        for (String token : license.split("[\\s()]+")) {
+        for (String token : license.split("[\\s()]+", -1)) {
             if (token.isEmpty()
                     || Set.of("AND", "OR", "WITH").contains(token)
                     || token.startsWith("LicenseRef-")) {
