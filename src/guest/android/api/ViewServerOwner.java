@@ -56,7 +56,7 @@ final class ViewServerOwner {
             return null;
         }
 
-        String[] fields = stat.substring(end + 1).trim().split(" +");
+        String[] fields = stat.substring(end + 1).trim().split(" +", -1);
 
         // Field 3 (state) is fields[0], so field 22 is fields[19].
         if (fields.length < 20 || !fields[19].matches("[0-9]{1,19}")) {
