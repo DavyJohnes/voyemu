@@ -2,12 +2,12 @@
   "schema": 1,
   "prebuilt": {
     "macos_arm64": {
-      "url": "https://github.com/voyemu/voyemu-deps/releases/download/qnx-host-macos-arm64-c4da1556/qnx-host-macos-arm64.zip",
-      "sha256": "c4da15568ed6c8a71e2d8cf11104a121ee2576c7ada71308dd1910523a776650"
+      "url": "https://github.com/voyemu/voyemu-deps/releases/download/qnx-host-macos-arm64-2dddab62/qnx-host-macos-arm64.zip",
+      "sha256": "2dddab622e3a0de084434b23bf8216e7f79d354b7a6f168cbf934bb4ad26084c"
     },
     "linux_x64": {
-      "url": "https://github.com/voyemu/voyemu-deps/releases/download/qnx-host-linux-x64-034515b2/qnx-host-linux-x64.zip",
-      "sha256": "034515b2c80fe2596fbb93064619851b89a61c63bb12d6898b9d05f5ffb9dc7d"
+      "url": "https://github.com/voyemu/voyemu-deps/releases/download/qnx-host-linux-x64-0737c82f/qnx-host-linux-x64.zip",
+      "sha256": "0737c82f7f5d35588abd6b7e4e4edf9f5ff2e876935642fd8ebd34bcf52d2f19"
     },
     "windows_file_backend": {
       "url": "https://github.com/voyemu/voyemu-deps/releases/download/qnx-host-windows-x64-797c40a1/qnx-host-windows-x64.zip",
