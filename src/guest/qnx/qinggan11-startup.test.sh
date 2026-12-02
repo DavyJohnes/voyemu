@@ -71,8 +71,16 @@ reset() {
     for name in setting hmimgr themmgr; do echo pid > "$tmp/mode.$name"; done
 }
 cold() {
-    # The guest shell runs without nounset; unset service PIDs of other stages stay empty.
-    ( set +u; . "$tmp/units.sh"; . "$tmp/cold.sh" ) > "$tmp/cold.log" 2>&1
+    # The guest shell runs without nounset and without errexit: unset service PIDs of other
+    # stages stay empty and a lookup that finds nothing is not an exit. bash 3.2 also applies
+    # errexit inside a sourced file even in a condition, so the harness turns it off.
+    # Its ksh accepts `wait ""` as a no-op while bash 3.2 rejects it: the builtin gets that one
+    # behaviour of the guest shell here and keeps the rest.
+    (
+        set +u +e
+        wait() { [ "$#" = 1 ] && [ -z "$1" ] && return 0; builtin wait "$@"; }
+        . "$tmp/units.sh"; . "$tmp/cold.sh"
+    ) > "$tmp/cold.log" 2>&1
 }
 started() { grep -qx "$1" "$tmp/order" 2>/dev/null; }
 # The graphics units start in the background; wait until the last one recorded its start.
