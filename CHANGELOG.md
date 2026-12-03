@@ -20,7 +20,7 @@ Beta6 adds the QNX instrument cluster of the Passion profile, build targets for 
 ### Hosts
 
 - Free 6.11.1, Free 7.3.1 and Free RC1 declare the `x86` build target next to `arm`; the `x86` target of Passion, which beta5 already had, now runs with its own development kernel. On a host with an x86_64 processor `deps` and `build` take `x86`, and `--target` selects either target; the pinned Android Emulator boots only an Android guest with the ABI of the host processor, so an arm64 multimedia does not run on an x64 host. The QNX guest stays arm64 and runs in software emulation on an x64 host; see `docs/how/guests.md` and the build targets of `docs/how/preparation.md`.
-- Linux and Windows x64: in machines that are built anew, the QNX cluster of Free 6.11.1 and 7.3.1 no longer hangs at its start under software emulation.
+- When preparing new Free 6.11.1 and 7.3.1 machines, Voyemu patches the QNX hypervisor image so that its startup uses zero instead of reading a boot timer that is unavailable under software emulation.
 - Linux and macOS: a umask of 0002 no longer keeps the QNX cluster paused. The launcher now denies group and other users write access to its QEMU control sockets even under such a umask.
 - Linux and macOS: after a reboot, the Android readiness check accepts on the secondary display the activity that Android resolves as the secondary HOME, not only the OEM one, so a machine with another secondary home screen becomes ready.
 
