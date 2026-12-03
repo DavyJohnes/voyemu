@@ -157,6 +157,28 @@ int main(int argc, char **argv) {
                     read_private_json(project / "profiles" / profile / "profile.json");
             require(definition.at("status") == "ready", "API30 source acceptance scope differs");
             write_private_json(file, definition);
+            // The fixture copies the Android base that a target resolves; the target of the host
+            // ABI is the one a build without --target selects.
+            std::string target, abi;
+
+            for (const auto &[name, entry] : definition.at("targets").items()) {
+                if (entry.contains("androidBase")) {
+                    const auto base = std::filesystem::path("profiles/common/android-bases") /
+                                      (entry.at("androidBase").get<std::string>() + ".json");
+                    ensure_private_directory((root / base).parent_path());
+                    std::filesystem::copy_file(project / base, root / base,
+                                               std::filesystem::copy_options::skip_existing);
+                }
+
+                if (entry.at("guestAbi").get<std::string>() == os::host_android_abi) {
+                    require(target.empty(), "API30 profile declares two targets of the host ABI");
+                    target = name;
+                    abi = entry.at("guestAbi");
+                }
+            }
+
+            require(!target.empty(), "API30 profile declares no target of the host ABI");
+            const auto machine = (std::filesystem::path("machines") / profile).string();
             const auto pin = sha256_file(file);
             auto run = [&](std::vector<std::string> arguments) {
                 ProcessSpec command;
@@ -184,11 +206,12 @@ int main(int argc, char **argv) {
                 const auto result = run(arguments);
                 require(!result.timed_out && result.exit_code != 0,
                         "fixture without retained inputs unexpectedly built or timed out");
-                // The header names the machine, its subsystems and the space it needs; an empty
-                // line separates the progress from the error. The fixture copies no
-                // profile-qnx.json, so the default build prepares only the multimedia.
-                const auto header = "Preparing machine " +
-                                    (std::filesystem::path("machines") / profile).string() +
+                // The header names the selected build target, the machine, its subsystems and
+                // the space it needs; an empty line separates the progress from the error. The
+                // fixture copies no profile-qnx.json, so the default build prepares only the
+                // multimedia.
+                const auto header = "Selected " + target + " (" + abi + ") for " + machine +
+                                    ".\nPreparing machine " + machine +
                                     ": multimedia only.\nUp to 20 GiB of free space is needed, ";
                 const auto failure = result.output.find("\n\nVoyemu:");
                 require(result.output.starts_with(header) && failure != std::string::npos &&
