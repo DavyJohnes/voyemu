@@ -1,4 +1,5 @@
 #include "main_host.hpp"
+#include "os/platform.hpp"
 #include "process.hpp"
 #include <cstring>
 #include <fcntl.h>
@@ -54,8 +55,12 @@ int main(int argc, char **argv) {
         }
 
         check(argc == 2, "temporary root required");
-        // The temporary directory of the system keeps the socket paths within sun_path.
-        const auto root = std::filesystem::canonical(std::filesystem::temp_directory_path()) /
+        // CTest on macOS sets a TMPDIR too long for a socket path within sun_path; the system
+        // /tmp keeps it short there, and the temporary directory of the system does elsewhere.
+        const auto temp = voyemu::os::platform_name == "macOS"
+                                  ? std::filesystem::path("/tmp")
+                                  : std::filesystem::temp_directory_path();
+        const auto root = std::filesystem::canonical(temp) /
                           ("voyemu-main-host-" + std::to_string(::getpid()));
         std::filesystem::remove_all(root);
         std::filesystem::create_directory(root);
