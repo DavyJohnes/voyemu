@@ -4,54 +4,53 @@ English | [Русский](CHANGELOG.ru.md) | [README](README.md)
 
 ## 1.0.0-beta6
 
-**Passion machines prepared with beta5 keep starting as in beta5; they do not need a rebuild.** The new guest content of the Passion QNX cluster — the SMEM v12 image with its WONCE pointer, the OSM frequency tables derived from the TrustZone image, the unused firmware memory ranges returned to the guest, the startupmgr patches, the QNET relay and the QNX startup script in the boot image — is prepared only into machines that are built anew. The launcher takes the QNX image roles of a Passion machine from the machine's own metadata: `wonce.img` and `apss-hm.img` are required, checked and mapped as RAM windows only when the machine carries them. A beta5 machine carries neither, so its fifteen QNX images stay valid and it maps no window; metadata that names an unknown role or lacks a required one still stops with `QNX_LAYOUT`.
+**The QNX instrument cluster of the Passion profile is experimental and is prepared only into machines that are built anew. Passion machines prepared with beta5 keep starting as in beta5; they do not need a rebuild.**
 
-To get the new cluster work, run `voyemu fetch passion-11-russian-20260403-2.1.4.80` with the OTA again: the profile now imports `tz.mbn` from it, and `fetch` and `build` accept exactly the originals the profile declares, six for Passion. Then run `voyemu build passion-11-russian-20260403-2.1.4.80` again. A machine built again is a new directory under `machines/`: `build` writes a new machine and does not read the earlier one, and the installed applications, files and settings of the earlier Passion machine stay in its own directory; see `docs/how/profiles-machines.md`.
+The profile now imports `tz.mbn` from the OTA package inside the firmware archive, so `fetch` needs the archive again. `build` refuses an existing machine, so the new machine gets its own directory:
 
-Beta6 adds the QNX instrument cluster of the Passion profile, build targets for x86 hosts, the host microphone on request and the limits of the Android UI observer.
+```sh
+voyemu fetch passion-11-russian-20260403-2.1.4.80 --source=/path/to/OIB_8155_H53Y3632802AW.zip
+voyemu build passion-11-russian-20260403-2.1.4.80 machines/passion-beta6
+```
+
+The installed applications, files and settings of the earlier Passion machine stay in that machine and are not carried over; see `docs/how/profiles-machines.md`.
+
+Beta6 adds the QNX instrument cluster of the Passion profile, build targets for x86 hosts and the host microphone on request.
 
 ### Hosts
 
-- The Passion, Free 7.3.1, Free RC1 and Free 6.11.1 profiles declare the `arm` and `x86` build targets. On a host with an x86_64 processor `deps` and `build` take `x86`, and `--target` selects either target; the pinned Android Emulator boots only an Android guest with the ABI of the host processor, so an arm64 multimedia does not run on an x64 host. The QNX guest stays arm64 and runs in software emulation on an x64 host; see `docs/how/guests.md` and the build targets of `docs/how/preparation.md`.
-- Linux and Windows x64: the QNX cluster of Free 6.11.1 and 7.3.1 no longer hangs at its IPL under software emulation. The IPL of the OEM hypervisor image read a boot timestamp counter that the QNX engine does not map to the guest, which raised an external abort; the console adaptation of the image now reads that counter as zero.
-- Linux and Windows: a umask of 0002 no longer keeps the QNX cluster paused. The owned QEMU created its QMP socket group-writable, which the session rejects; the launcher now removes the group and other write bits from its umask at start.
+- Free 6.11.1, Free 7.3.1 and Free RC1 declare the `x86` build target next to `arm`; the `x86` target of Passion, which beta5 already had, now runs with its own development kernel. On a host with an x86_64 processor `deps` and `build` take `x86`, and `--target` selects either target; the pinned Android Emulator boots only an Android guest with the ABI of the host processor, so an arm64 multimedia does not run on an x64 host. The QNX guest stays arm64 and runs in software emulation on an x64 host; see `docs/how/guests.md` and the build targets of `docs/how/preparation.md`.
+- Linux and Windows x64: in machines that are built anew, the QNX cluster of Free 6.11.1 and 7.3.1 no longer hangs at its start under software emulation.
+- Linux and macOS: a umask of 0002 no longer keeps the QNX cluster paused. The launcher now denies group and other users write access to its QEMU control sockets even under such a umask.
+- Linux and macOS: after a reboot, the Android readiness check accepts on the secondary display the activity that Android resolves as the secondary HOME, not only the OEM one, so a machine with another secondary home screen becomes ready.
 
 ### Profiles
 
-- Passion: the QNX instrument cluster is prepared for machines that are built anew. The cluster gets its QNET relay, an SMEM v12 image with its WONCE pointer, RAM windows in place of the dead firmware carveouts and the TrustZone-programmed registers, and the OSM tables generated from the imported `tz.mbn`; the guest relay acknowledges vehicle revisions, and the QNX engines of the three hosts carry the `voyemu-ram-window`. Machines prepared with beta5 keep starting as in beta5.
-- Free 6.11.1 and 7.3.1: the QNX cluster plays the OEM startup sequence of the active theme again. The settings service, the theme manager and hmimgr start in the OEM order behind readiness gates, the graphics units get the OEM environment and arguments, the welcome animation starts, and the virtual MCU keeps the confirmed settings in the QNX userdata between cold boots. Machines prepared with beta5 keep starting without a rebuild.
-- Free RC1: `capture.json` names the RC1 profile and no longer lists the rescue-partition theme tree or the Baidu navigation package of the Chinese firmware. Every Free 8155 manifest declares the qconn cluster capture at `172.16.100.22:8000`, so `fetch --source=adb` can capture the cluster of Free 7.3.1 and RC1, and `fetch` captures the declared cluster of a profile that has none.
-- OEM cloud services: Voyemu imitates no server of the vehicle maker and supplies no account; the OEM cloud applications run unchanged and show their own offline screens. See `docs/how/cloud.md`.
-- TBox stand-in: the telematics unit (TBox) is a separate unit of the vehicle and is not emulated. On the Free Android 11 profiles a stand-in registers its service `dls_tbox_service` only to stop the OEM applications looking for it five times a second; the stand-in reports no TBox connection.
+- Passion: the experimental QNX instrument cluster is prepared for machines that are built anew and acknowledges every revision of the vehicle model it receives, which does not mean that it shows every value.
+- QNX cluster: in long sessions, the growth of the QNX console log no longer interrupts the communication between Android and QNX.
+- Free 6.11.1 and 7.3.1: in machines that are built anew, the QNX cluster plays the OEM startup sequence of the active theme again. The welcome animation starts, and the virtual MCU keeps the confirmed settings in the QNX userdata between cold boots. Machines prepared with beta5 keep starting without a rebuild.
+- Free RC1: `capture.json` names the RC1 profile and no longer lists the rescue-partition theme tree or the Baidu navigation package of the Chinese firmware. `fetch --source=adb --serial SERIAL` can capture the cluster images of RC1 from a vehicle; an RC1 machine still starts without the cluster.
 
 ### Preparation
 
-- Passion, Free 7.3.1, RC1 and 6.11.1: the `x86` build target prepares the multimedia from the x86_64 system image with the `qinggan-11` x86_64 development kernel, and the ARM OEM apps of Vehicle, Video, 7.3.1 and RC1 run through the translated ARM runtime that preparation packages.
-- The display geometry of the Android readiness check comes from the profile, and the x86_64 Java preparation keeps both legacy HOME activities (PR #7, Ivan Zuev).
-- On Free 6.11.1 and 7.3.1 the wallpaper step repeats as a whole after the guest adbd restarts, so that a factory build no longer stops with code `4` when ADB disconnects while the wallpaper is applied. The fix is not yet confirmed on a macOS build.
-- Android UI observer: the view bridge is installed on Free 6.11.1 and a declared component that preparation does not use fails with `PREPARATION_COMPONENT_UNUSED`; view dump keys with spaces parse and a malformed dump fails at once. The observer reports the stacking, visibility, type and layer of the windows and drops covered nodes as tap targets. A rejected read names its reason, the view server of a halted observer is released, every read of the view server ends by its deadline, and an observation is fenced by the windows of its displays while windows without a surface stay out of the fence. A check script for a combined cold media session of the Free 7.3.1 machine is added.
+- The `x86` build target of Free 6.11.1, Free 7.3.1 and Free RC1 prepares the multimedia from the x86_64 system image with the `qinggan-11` x86_64 development kernel; the `x86` target of Passion uses its own `passion` kernel. In an x86 guest, the ARM code of the firmware runs through Android Native Bridge.
+- The display geometry of the Android readiness check comes from the profile (PR #7, Ivan Zuev).
+- On Free 6.11.1 and 7.3.1, when ADB disconnects while the wallpaper is applied, preparation repeats the whole step once ADB reconnects to the same Android boot.
 
 ### API
 
-- `start --microphone=yes` and `session.start` with `microphone: true` give Android the host microphone for one session; without the request the emulator opens no recording device of the host, and the request is never stored in the machine or its launch specification.
-
-### For developers
-
-- The native Android components are pinned by output ABI (`android-native-b18bce96`), the Java helper with the legacy activity resume policy (`java-helper-93c835b0`), the QNX guest modules (`qnx-guest-cdf55854`; the set of the startup sequence, `qnx-guest-6b8d4811`, is superseded by the one set that is built from this release) and the guest Java code with the observer fixes (`android-java-b58d35a7`); the x86_64 development kernels `kernel-qinggan-11-x86_64-489741ea` and `kernel-passion-x86_64-1de287fe` are pinned.
-- Not in this release: the single Android boot in preparation, and the move of the kernel and QNX engine pins into `src/app/toolchain.json` (`developmentKernels`, `qnxEngines`); these branches were not stabilized on the integrated sources.
+- `start --microphone=yes`, `restart --microphone=yes` and `session.start` with `microphone: true` give Android the default audio input of the host for one session; without the request the emulator opens no recording device of the host, and the request is never stored in the machine or its launch specification. `session.status` reports under `deliveries.android.microphone` whether the microphone is on; see `docs/how/launch.md`.
+- `session.restart` keeps waiting within its deadline when Android is temporarily unavailable during the verification of the restart; only the deadline, an exited guest or a different SDK target ends it with an unknown outcome.
 
 ### Known limitations
 
-- The QNX instrument cluster of the Passion profile is new; its acceptance on macOS (37 then 64 km/h, the acknowledgement, a clean stop and a cold restart) is not yet confirmed on a build of this release.
-- Android UI observations are cut at their limits and then reported as partial: a window dump above 3 MiB keeps its leading complete lines (`dump_limit`), a screen keeps at most 64 windows and `12000` nodes (`window_limit`, `node_limit`), and windows without a surface are not fenced.
-- Voyemu does not support real calls.
-- Free 6.0.3 has no `x86` build target.
+- Android UI observations can be incomplete.
+- Voyemu does not emulate the cloud of the vehicle maker and provides no account; what the OEM applications show without the cloud is listed in `docs/how/cloud.md`.
+- Free 6.0.3 and Free NXP RC45 have no `x86` build target.
 
 ### Known issues
 
-- On Free 6.11.1 and 7.3.1 the OEM startup sequence of the cluster is verified by the startup test of the guest runtime; a cold boot on a running x64 host is not yet confirmed.
-- Free 7.3.1: continuous video playback, photo display and DVR preview are not yet consistently verified in a combined cold session. The Android UI observer can reject the current UI tree with `TREE_REJECTED`, leaving the application state unconfirmed.
-- On Free 6.11.1 and 7.3.1, the view server release, the per-read deadline and the display fence of the Android UI observer are not yet confirmed on a running machine.
+- On Free 7.3.1, `session.ui` can return `TREE_REJECTED` instead of the current UI tree.
 
 ## 1.0.0-beta5 — 2026-12-01
 
